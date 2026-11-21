@@ -103,6 +103,7 @@
     let currentSession = null;
     let currentRate = constants.DEFAULT_SPEED;
     let nativeSpeedCtrl = null;
+    let pendingNativeSeekListener = null;
     let hideTimer = null;
     let selectOpen = false;
     let destroyed = false;
@@ -198,11 +199,16 @@
     }
 
     function teardownNativeVideo() {
+      if (nativeVideo && pendingNativeSeekListener) {
+        nativeVideo.removeEventListener('loadedmetadata', pendingNativeSeekListener);
+        pendingNativeSeekListener = null;
+      }
       if (nativeSpeedCtrl) {
         nativeSpeedCtrl.destroy();
         nativeSpeedCtrl = null;
       }
       if (nativeVideo) {
+        nativeVideo.hidden = true;
         try {
           nativeVideo.pause();
         } catch {
@@ -210,7 +216,6 @@
         }
         nativeVideo.removeAttribute('src');
         nativeVideo.textContent = '';
-        nativeVideo.hidden = true;
       }
     }
 
@@ -252,27 +257,31 @@
       const defaultEnabled = hasTracks && item.tracks.some((t) => t.default);
       renderCaptionsUI(hasTracks, defaultEnabled);
 
-      const applySeek = async () => {
-        if (seedTime > 0) {
-          try {
-            nativeVideo.currentTime = seedTime;
-          } catch {
-            // Ignore seek errors.
+      if (seedTime > 0 || shouldAutoPlay) {
+        const applySeek = async () => {
+          pendingNativeSeekListener = null;
+          if (seedTime > 0) {
+            try {
+              nativeVideo.currentTime = seedTime;
+            } catch {
+              // Ignore seek errors.
+            }
           }
-        }
-        if (shouldAutoPlay && typeof nativeVideo.play === 'function') {
-          try {
-            await nativeVideo.play();
-          } catch {
-            // Autoplay may be blocked without gesture.
+          if (shouldAutoPlay && typeof nativeVideo.play === 'function') {
+            try {
+              await nativeVideo.play();
+            } catch {
+              // Autoplay may be blocked without gesture.
+            }
           }
-        }
-      };
+        };
 
-      if (nativeVideo.readyState >= 1) {
-        applySeek();
-      } else {
-        nativeVideo.addEventListener('loadedmetadata', applySeek, { once: true });
+        if (nativeVideo.readyState >= 1) {
+          applySeek();
+        } else {
+          pendingNativeSeekListener = applySeek;
+          nativeVideo.addEventListener('loadedmetadata', applySeek, { once: true });
+        }
       }
     }
 
@@ -485,7 +494,7 @@
     doc.addEventListener('keydown', onGlobalKeyDown);
 
     function syncNativePlayback(force) {
-      if (!currentSession || !nativeVideo || nativeVideo.hidden) return;
+      if (!currentSession || !nativeVideo || nativeVideo.hidden || pendingNativeSeekListener) return;
       const now = Date.now();
       if (!force && now - lastNativeSyncAt < 1200) return;
       lastNativeSyncAt = now;

@@ -227,3 +227,62 @@ test('nested child iframe SUBFRAME_READY hides outer LTI iframe fallback pill vi
 
   ctrl.destroy();
 });
+
+test('pop-out child iframe defers POPOUT_PLAYBACK_UPDATE until loadedmetadata applies initialTime', async () => {
+  const { win, doc } = createMockWindow('https://mediaplus.asu.edu/embed/lecture-buffered');
+  win.top = {};
+  const chromeApi = createMockChrome();
+
+  const sent = [];
+  chromeApi.runtime.sendMessage = async (msg) => {
+    sent.push(msg);
+    if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
+      return {
+        ok: true,
+        isPopoutChild: true,
+        sessionId: 'sess-buffered',
+        playbackRate: 1.5,
+        initialTime: 94.2,
+        shouldAutoPlay: true
+      };
+    }
+    return { ok: true };
+  };
+
+  const wrap = doc.createElement('div');
+  const video = doc.createElement('video');
+  video.readyState = 0;
+  video.currentTime = 0;
+  video.duration = 600;
+  video.paused = true;
+  wrap.appendChild(video);
+  doc.body.appendChild(wrap);
+
+  const ctrl = initContentScript(win, doc, chromeApi, deps);
+  await new Promise((r) => setImmediate(r));
+
+  // Before loadedmetadata, no POPOUT_PLAYBACK_UPDATE should be sent with currentTime: 0
+  const updatesBeforeMeta = sent.filter((m) => m.type === constants.MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE);
+  assert.equal(updatesBeforeMeta.length, 0);
+
+  video.dispatchEvent({ type: 'timeupdate' });
+  video.dispatchEvent({ type: 'pause' });
+  assert.equal(
+    sent.filter((m) => m.type === constants.MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE).length,
+    0
+  );
+
+  // Once loadedmetadata fires, initialTime is applied before POPOUT_PLAYBACK_UPDATE is sent
+  video.readyState = 1;
+  video.dispatchEvent({ type: 'loadedmetadata' });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(video.currentTime, 94.2);
+  assert.equal(video.paused, false);
+  const updatesAfterMeta = sent.filter((m) => m.type === constants.MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE);
+  assert.equal(updatesAfterMeta.length, 1);
+  assert.equal(updatesAfterMeta[0].currentTime, 94.2);
+  assert.equal(updatesAfterMeta[0].paused, false);
+
+  ctrl.destroy();
+});

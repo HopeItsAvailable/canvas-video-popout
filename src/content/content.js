@@ -147,6 +147,7 @@
 
     const isTopFrame = win === win.top;
     let isPopoutChild = isHostedInExtensionPopout(win, chromeApi);
+    let frameContextResolved = false;
     let popoutSessionId = null;
     let tabNonce = '';
     let preferredRate = constants.DEFAULT_SPEED;
@@ -180,8 +181,12 @@
       }
     }
 
+    function hasPendingInitialSeek() {
+      return !frameContextResolved || (!initialTimeApplied && (pendingInitialTime > 0 || pendingAutoPlay));
+    }
+
     function sendPopoutPlaybackUpdate(video, force) {
-      if (!isPopoutChild || !video) return;
+      if (!isPopoutChild || !video || hasPendingInitialSeek()) return;
       const now = Date.now();
       if (!force && now - lastProgressSentAt < 1200) return;
       lastProgressSentAt = now;
@@ -199,43 +204,35 @@
       );
     }
 
-    function applyInitialTimeIfPending(video) {
-      if (!isPopoutChild || initialTimeApplied || !video) return;
+    function applyInitialTimeIfPending(video, fromLoadedMetadata) {
+      if (!isPopoutChild || !frameContextResolved || initialTimeApplied || !video) return;
       if (pendingInitialTime <= 0 && !pendingAutoPlay) {
         initialTimeApplied = true;
         return;
       }
+      if (!fromLoadedMetadata && video.readyState < 1) return;
 
-      const applyNow = async () => {
-        if (initialTimeApplied) return;
-        initialTimeApplied = true;
-        if (pendingInitialTime > 0) {
-          try {
-            const duration = Number(video.duration);
-            const target =
-              Number.isFinite(duration) && duration > 1
-                ? Math.min(pendingInitialTime, duration - 0.5)
-                : pendingInitialTime;
-            if (target > 0) {
-              video.currentTime = target;
-            }
-          } catch {
-            // Ignore seek errors on unseekable streams.
+      initialTimeApplied = true;
+      if (pendingInitialTime > 0) {
+        try {
+          const duration = Number(video.duration);
+          const target =
+            Number.isFinite(duration) && duration > 1
+              ? Math.min(pendingInitialTime, duration - 0.5)
+              : pendingInitialTime;
+          if (target > 0) {
+            video.currentTime = target;
           }
+        } catch {
+          // Ignore seek errors on unseekable streams.
         }
-        if (pendingAutoPlay && typeof video.play === 'function') {
-          try {
-            await video.play();
-          } catch {
-            // Ignore autoplay restriction errors.
-          }
+      }
+      if (pendingAutoPlay && typeof video.play === 'function') {
+        try {
+          Promise.resolve(video.play()).catch(() => {});
+        } catch {
+          // Ignore autoplay restriction errors.
         }
-      };
-
-      if (video.readyState >= 1) {
-        applyNow();
-      } else {
-        video.addEventListener('loadedmetadata', applyNow, { once: true });
       }
     }
 
@@ -386,11 +383,10 @@
       }
 
       const onMeta = () => {
-        syncCaptionsUI();
         if (isPopoutChild) {
-          applyInitialTimeIfPending(video);
-          sendPopoutPlaybackUpdate(video, true);
+          applyInitialTimeIfPending(video, true);
         }
+        syncCaptionsUI();
       };
       const onTimeUpdate = () => sendPopoutPlaybackUpdate(video, false);
       const onStateEvent = () => sendPopoutPlaybackUpdate(video, true);
@@ -722,11 +718,13 @@
         }
       }
 
+      frameContextResolved = true;
       scanDom();
       applyRateToAllVideos(preferredRate, false);
       for (const video of videoEntries.keys()) {
         if (isPopoutChild) {
           applyInitialTimeIfPending(video);
+          sendPopoutPlaybackUpdate(video, false);
         } else {
           announceSubframeReady(video);
         }

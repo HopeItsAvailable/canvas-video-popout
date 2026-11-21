@@ -252,3 +252,63 @@ test('popout window mounts native <video> with caption <track> and handles missi
   assert.equal(emptySetup.doc.getElementById('cvp-empty-state').hidden, false);
   emptyCtrl.destroy();
 });
+
+test('switching native videos before loadedmetadata cancels stale seek and autoplay listener', async () => {
+  const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=native-switch');
+  const chromeApi = createMockChrome();
+
+  const video = doc.getElementById('cvp-native-video');
+  video.readyState = 0;
+  video.paused = true;
+  let playCalls = 0;
+  video.play = async () => {
+    playCalls += 1;
+    video.paused = false;
+  };
+
+  const nativeSession = sessionLib.createSession({
+    sessionId: 'native-switch',
+    playlist: [
+      { index: 0, title: 'Part 1', src: 'https://cdn.instructuremedia.com/part1.mp4', type: 'video' },
+      { index: 1, title: 'Part 2', src: 'https://cdn.instructuremedia.com/part2.mp4', type: 'video' }
+    ],
+    activeIndex: 0,
+    currentTime: 45,
+    wasPlaying: true,
+    playbackRate: 1.5
+  });
+
+  const sentMessages = [];
+  chromeApi.runtime.sendMessage = async (msg) => {
+    sentMessages.push(msg);
+    if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
+      return { ok: true, session: structuredClone(nativeSession) };
+    }
+    return { ok: true };
+  };
+
+  const ctrl = initPopout(win, doc, chromeApi, deps);
+  await ctrl.ready;
+
+  assert.equal(video.src, 'https://cdn.instructuremedia.com/part1.mp4');
+  assert.equal(video.currentTime, 0);
+
+  // Pagehide before initial seek must not overwrite saved currentTime with 0
+  win.dispatchEvent({ type: 'pagehide' });
+  const preSeekUpdates = sentMessages.filter((m) => m.type === constants.MESSAGE_TYPES.UPDATE_SESSION && m.patch);
+  assert.equal(preSeekUpdates.length, 0);
+
+  // Switch to Part 2 before Part 1 finishes loading metadata
+  await ctrl.navigateToIndex(1);
+  assert.equal(video.src, 'https://cdn.instructuremedia.com/part2.mp4');
+
+  // Part 2 finishes loading metadata: Part 1's seek/autoplay listener must not fire
+  video.readyState = 1;
+  video.dispatchEvent({ type: 'loadedmetadata' });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(video.currentTime, 0);
+  assert.equal(playCalls, 0);
+
+  ctrl.destroy();
+});
