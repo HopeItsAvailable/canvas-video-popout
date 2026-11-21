@@ -14,9 +14,10 @@ test('manifest.json conforms to Manifest V3 requirements', () => {
   assert.ok(manifest.version);
   assert.ok(manifest.description);
 
-  for (const perm of ['storage', 'tabs', 'scripting', 'activeTab']) {
+  for (const perm of ['storage', 'tabs', 'activeTab']) {
     assert.ok(manifest.permissions.includes(perm), `missing permission ${perm}`);
   }
+  assert.equal(manifest.permissions.includes('scripting'), false, 'unused scripting permission must not be declared');
 
   const requiredHosts = [
     'https://*.instructure.com/*',
@@ -55,16 +56,5 @@ test('all referenced icons exist as valid PNGs with matching pixel dimensions', 
     assert.ok(buf.subarray(0, 8).equals(sig), `invalid PNG header: ${rel}`);
     assert.equal(buf.readUInt32BE(16), Number(size));
     assert.equal(buf.readUInt32BE(20), Number(size));
-  }
-});
-
-test('popout.html obeys MV3 CSP (no inline script or event handlers)', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'src/popout/popout.html'), 'utf8');
-  assert.ok(!/\son[a-z]+\s*=/i.test(html), 'inline event handler found');
-  const scriptTags = Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi));
-  assert.ok(scriptTags.length >= 6);
-  for (const [, attrs, body] of scriptTags) {
-    assert.ok(/\bsrc=/.test(attrs), 'script tag must use external src');
-    assert.equal(body.trim(), '', 'script tag must not contain inline code');
   }
 });

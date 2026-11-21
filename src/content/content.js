@@ -17,8 +17,11 @@
       if (ancestors && ancestors.length > 0) {
         for (let i = 0; i < ancestors.length; i += 1) {
           const origin = ancestors[i];
-          if (extOrigin && origin === extOrigin) return true;
-          if (typeof origin === 'string' && origin.startsWith('chrome-extension://')) return true;
+          if (extOrigin) {
+            if (origin === extOrigin) return true;
+          } else if (typeof origin === 'string' && origin.startsWith('chrome-extension://')) {
+            return true;
+          }
         }
       }
     } catch {
@@ -133,7 +136,7 @@
 
   function initContentScript(win, doc, chromeApi, injectedDeps) {
     const deps = resolveDeps(injectedDeps);
-    const { constants, url, speed, playlist, messaging, overlay, zen } = deps;
+    const { constants, url, speed, playlist, messaging, overlay } = deps;
     const { MESSAGE_TYPES, STORAGE_KEYS, POST_MESSAGE_CHANNEL } = constants;
 
     const isTopFrame = win === win.top;
@@ -149,15 +152,6 @@
     const videoEntries = new Map(); // videoEl -> { speedCtrl, pill, container, cleanupFns }
     const iframeEntries = new Map(); // iframeEl -> { wrapper, pill, src }
     let scanScheduled = false;
-
-    const zenCtrl = isTopFrame ? zen.createZenController(doc, (active) => {
-      for (const entry of videoEntries.values()) {
-        if (entry.pill) entry.pill.updateZenUI(active);
-      }
-      for (const entry of iframeEntries.values()) {
-        if (entry.pill) entry.pill.updateZenUI(active);
-      }
-    }) : null;
 
     function persistPreferredRate(rate) {
       preferredRate = speed.clampSpeed(rate);
@@ -350,20 +344,8 @@
             initialRate: preferredRate,
             hasCaptions: cap.hasCaptions,
             captionsEnabled: cap.captionsEnabled,
-            zenActive: zenCtrl ? zenCtrl.isActive() : false,
-            showZenButton: true,
             onPopout: () => {
               requestPopoutFromVideo(video);
-            },
-            onZenToggle: () => {
-              if (isTopFrame && zenCtrl) {
-                zenCtrl.toggle(container);
-              } else {
-                messaging.sendRuntimeMessage(
-                  { type: MESSAGE_TYPES.TOGGLE_ZEN, frameUrl: win.location.href },
-                  chromeApi
-                );
-              }
             },
             onSpeedChange: (rate) => {
               applyRateToAllVideos(rate, true);
@@ -445,13 +427,8 @@
         initialRate: preferredRate,
         hasCaptions: false,
         captionsEnabled: false,
-        zenActive: zenCtrl ? zenCtrl.isActive() : false,
-        showZenButton: true,
         onPopout: () => {
           requestPopoutFromIframe(iframe);
-        },
-        onZenToggle: () => {
-          if (zenCtrl) zenCtrl.toggle(wrapper);
         },
         onSpeedChange: (rate) => {
           preferredRate = speed.clampSpeed(rate);
@@ -528,26 +505,6 @@
       return false;
     }
 
-    function findZenTarget(frameUrl) {
-      for (const [iframe, entry] of iframeEntries.entries()) {
-        if (frameUrl && url.urlsMatchLoosely(entry.src, frameUrl)) {
-          return entry.wrapper;
-        }
-      }
-      // Prefer visible iframe wrapper, then first iframe wrapper, then first video container.
-      for (const [iframe, entry] of iframeEntries.entries()) {
-        const rect = typeof iframe.getBoundingClientRect === 'function' ? iframe.getBoundingClientRect() : null;
-        if (rect && rect.width > 0 && rect.height > 0) {
-          return entry.wrapper;
-        }
-      }
-      const firstIframe = iframeEntries.values().next().value;
-      if (firstIframe) return firstIframe.wrapper;
-      const firstVideo = videoEntries.values().next().value;
-      if (firstVideo) return firstVideo.container;
-      return null;
-    }
-
     function handleRuntimeMessage(message) {
       if (!message || typeof message.type !== 'string') return undefined;
 
@@ -601,35 +558,29 @@
           return { ok: true, ...res };
         }
 
-        case MESSAGE_TYPES.GET_PLAYER_STATE: {
-          const firstVideo = videoEntries.keys().next().value;
-          if (!firstVideo) return undefined;
-          const cap = getCaptionsState(firstVideo);
-          return {
-            ok: true,
-            currentTime: Number.isFinite(firstVideo.currentTime) ? firstVideo.currentTime : 0,
-            paused: Boolean(firstVideo.paused),
-            playbackRate: preferredRate,
-            hasCaptions: cap.hasCaptions,
-            captionsEnabled: cap.captionsEnabled
-          };
-        }
-
         case MESSAGE_TYPES.RESTORE_FROM_POPOUT: {
           if (message.playbackRate !== undefined) {
             applyRateToAllVideos(message.playbackRate, false);
           }
           if (Number.isFinite(message.currentTime) && message.currentTime > 0) {
-            const matchesThisFrame =
-              !message.activeSrc || url.urlsMatchLoosely(win.location.href, message.activeSrc);
-            if (matchesThisFrame) {
-              const firstVideo = videoEntries.keys().next().value;
-              if (firstVideo) {
-                try {
-                  firstVideo.currentTime = message.currentTime;
-                } catch {
-                  // Ignore seek errors.
+            let targetVideo = null;
+            if (message.activeSrc) {
+              for (const video of videoEntries.keys()) {
+                const videoSrc = playlist.getVideoSrc(video, win.location.href);
+                if (videoSrc && url.urlsMatchLoosely(videoSrc, message.activeSrc)) {
+                  targetVideo = video;
+                  break;
                 }
+              }
+            }
+            if (!targetVideo && (!message.activeSrc || url.urlsMatchLoosely(win.location.href, message.activeSrc))) {
+              targetVideo = videoEntries.keys().next().value || null;
+            }
+            if (targetVideo) {
+              try {
+                targetVideo.currentTime = message.currentTime;
+              } catch {
+                // Ignore seek errors.
               }
             }
           }
@@ -640,14 +591,6 @@
           if (!isTopFrame) return undefined;
           hideIframePillByUrlOrSource(message.frameUrl, null);
           return { ok: true };
-        }
-
-        case MESSAGE_TYPES.TOGGLE_ZEN: {
-          if (!isTopFrame || !zenCtrl) return undefined;
-          const target = findZenTarget(message.frameUrl);
-          if (!target) return { ok: false };
-          const active = zenCtrl.toggle(target, Boolean(message.forceEnable));
-          return { ok: true, active };
         }
 
         case MESSAGE_TYPES.ACTION_POPOUT_CURRENT: {
@@ -785,7 +728,6 @@
         if (entry.pill) entry.pill.destroy();
       }
       iframeEntries.clear();
-      if (zenCtrl) zenCtrl.destroy();
     }
 
     return {

@@ -280,10 +280,7 @@
       initialRate = 1.0,
       hasCaptions = false,
       captionsEnabled = false,
-      zenActive = false,
-      showZenButton = true,
       onPopout,
-      onZenToggle,
       onSpeedChange,
       onCaptionsToggle
     } = options || {};
@@ -332,18 +329,6 @@
       dataAttr: { name: 'data-cvp-action', value: 'popout' }
     });
     actionGroup.appendChild(popoutBtn);
-
-    let zenBtn = null;
-    if (showZenButton) {
-      zenBtn = makeButton(doc, {
-        text: '⛶ Zen Fit',
-        ariaLabel: 'Toggle full-viewport Zen Fit mode on Canvas page',
-        title: 'Zen Fit (expand video in tab)',
-        pressed: zenActive,
-        dataAttr: { name: 'data-cvp-action', value: 'zen' }
-      });
-      actionGroup.appendChild(zenBtn);
-    }
 
     toolbar.appendChild(actionGroup);
 
@@ -460,12 +445,6 @@
       ccBtn.setAttribute('aria-pressed', String(Boolean(enabled)));
     }
 
-    function updateZenUI(active) {
-      if (zenBtn) {
-        zenBtn.setAttribute('aria-pressed', String(Boolean(active)));
-      }
-    }
-
     function setHidden(hidden) {
       toolbar.setAttribute('data-hidden', String(Boolean(hidden)));
     }
@@ -497,14 +476,6 @@
       wake();
       if (typeof onPopout === 'function') onPopout();
     });
-
-    if (zenBtn) {
-      zenBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        wake();
-        if (typeof onZenToggle === 'function') onZenToggle();
-      });
-    }
 
     stepDownBtn.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -551,7 +522,6 @@
 
     updateSpeedUI(currentRate);
     updateCaptionsUI(hasCaptions, captionsEnabled);
-    updateZenUI(zenActive);
 
     container.appendChild(host);
     wake();
@@ -581,7 +551,6 @@
       toolbar,
       updateSpeedUI,
       updateCaptionsUI,
-      updateZenUI,
       setHidden,
       wake,
       destroy

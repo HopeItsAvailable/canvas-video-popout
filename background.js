@@ -236,6 +236,9 @@
         }
       }
 
+      sessions[newSession.sessionId] = newSession;
+      await writeSessions(sessions, windowMap);
+
       let createdWindow = null;
       if (existingWinId !== null && chromeApi.windows && typeof chromeApi.windows.get === 'function') {
         try {
@@ -268,14 +271,15 @@
           ? createdWindow.tabs[0].id
           : null;
 
-      newSession.popoutWindowId = popoutWindowId;
-      newSession.popoutTabId = popoutTabId;
-
-      sessions[newSession.sessionId] = newSession;
+      const latest = await readSessions();
+      const persisted = latest.sessions[newSession.sessionId] || newSession;
+      persisted.popoutWindowId = popoutWindowId;
+      persisted.popoutTabId = popoutTabId;
+      latest.sessions[newSession.sessionId] = persisted;
       if (popoutWindowId !== null) {
-        windowMap[String(popoutWindowId)] = newSession.sessionId;
+        latest.windowMap[String(popoutWindowId)] = newSession.sessionId;
       }
-      await writeSessions(sessions, windowMap);
+      await writeSessions(latest.sessions, latest.windowMap);
 
       return {
         ok: true,
@@ -404,17 +408,6 @@
           const initialTime = shouldSeedTime ? popoutSession.currentTime : 0;
           const shouldAutoPlay = shouldSeedTime && popoutSession.wasPlaying;
 
-          if (shouldSeedTime) {
-            const { sessions, windowMap } = await readSessions();
-            if (sessions[popoutSession.sessionId]) {
-              sessions[popoutSession.sessionId] = session.updateSessionPlayback(
-                sessions[popoutSession.sessionId],
-                { initialTimeConsumed: true }
-              );
-              await writeSessions(sessions, windowMap);
-            }
-          }
-
           return {
             ok: true,
             isPopoutChild: isChildFrame,
@@ -449,7 +442,8 @@
         currentTime: message.currentTime,
         wasPlaying: message.paused === undefined ? undefined : !message.paused,
         hasCaptions: message.hasCaptions,
-        captionsEnabled: message.captionsEnabled
+        captionsEnabled: message.captionsEnabled,
+        initialTimeConsumed: true
       });
       sessions[record.sessionId] = updated;
       await writeSessions(sessions, windowMap);
@@ -487,64 +481,6 @@
         chromeApi
       );
       return { ok: true };
-    }
-
-    async function handleToggleZen(message, sender) {
-      let targetTabId =
-        sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : null;
-      let targetWindowId =
-        sender && sender.tab && Number.isInteger(sender.tab.windowId) ? sender.tab.windowId : null;
-
-      if (message.sessionId) {
-        const { sessions } = await readSessions();
-        const record = sessions[message.sessionId];
-        if (record && record.sourceTabId !== null) {
-          targetTabId = record.sourceTabId;
-          targetWindowId = record.sourceWindowId;
-        }
-      }
-
-      if (targetTabId === null) return { ok: false };
-
-      if (message.focusSource && chromeApi.tabs && typeof chromeApi.tabs.update === 'function') {
-        try {
-          await chromeApi.tabs.update(targetTabId, { active: true });
-          if (targetWindowId !== null && chromeApi.windows && typeof chromeApi.windows.update === 'function') {
-            await chromeApi.windows.update(targetWindowId, { focused: true });
-          }
-        } catch {
-          // Ignore focus failures if source tab/window was closed.
-        }
-      }
-
-      const result = await messaging.sendTabMessage(
-        targetTabId,
-        {
-          type: MESSAGE_TYPES.TOGGLE_ZEN,
-          frameUrl: message.frameUrl || (sender && sender.url) || '',
-          forceEnable: Boolean(message.forceEnable)
-        },
-        { frameId: 0 },
-        chromeApi
-      );
-      return result || { ok: false };
-    }
-
-    async function handleFocusSourceTab(message) {
-      if (!message || !message.sessionId) return { ok: false };
-      const { sessions } = await readSessions();
-      const record = sessions[message.sessionId];
-      if (!record || record.sourceTabId === null) return { ok: false };
-
-      try {
-        await chromeApi.tabs.update(record.sourceTabId, { active: true });
-        if (record.sourceWindowId !== null && chromeApi.windows && typeof chromeApi.windows.update === 'function') {
-          await chromeApi.windows.update(record.sourceWindowId, { focused: true });
-        }
-        return { ok: true };
-      } catch {
-        return { ok: false };
-      }
     }
 
     async function handleWindowRemoved(windowId) {
@@ -621,10 +557,6 @@
           return handlePopoutPlaybackUpdate(message, sender);
         case MESSAGE_TYPES.SUBFRAME_VIDEO_READY:
           return handleSubframeVideoReady(message, sender);
-        case MESSAGE_TYPES.TOGGLE_ZEN:
-          return handleToggleZen(message, sender);
-        case MESSAGE_TYPES.FOCUS_SOURCE_TAB:
-          return handleFocusSourceTab(message);
         default:
           return null;
       }
@@ -686,8 +618,6 @@
       handleGetFrameContext,
       handlePopoutPlaybackUpdate,
       handleSubframeVideoReady,
-      handleToggleZen,
-      handleFocusSourceTab,
       handleWindowRemoved,
       handleWindowBoundsChanged,
       handleActionClicked

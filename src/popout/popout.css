@@ -125,11 +125,6 @@ body {
   user-select: none;
 }
 
-.cvp-btn--subtle {
-  color: var(--cvp-muted);
-  border-color: rgba(255, 255, 255, 0.14);
-}
-
 .cvp-btn[aria-pressed="true"] {
   background: var(--cvp-accent);
   border-color: #ffe082;

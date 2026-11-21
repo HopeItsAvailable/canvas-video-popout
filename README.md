@@ -8,7 +8,6 @@ A standalone Manifest V3 Chrome/Brave browser extension that lets you pop out Ca
 - **Preserves In-Video Quizzes & Subtitles:** Hosts the full interactive lecture player iframe inside the pop-out window (rather than extracting raw video pixels), so in-video quiz prompts, answer submissions, checkpoints, and native VTT captions work seamlessly.
 - **In-Player Floating Pill Overlay:** Automatically detects `<video>` elements and embedded Canvas video player iframes (including dynamically loaded SPA players) and injects an unobtrusive, auto-hiding Shadow DOM floating pill at the top-right corner:
   - `⧉ Pop Out` — opens the clean tileable pop-out window, pauses the source Canvas tab so audio never double-plays, and syncs playback position back when closed.
-  - `⛶ Zen Fit` — fallback mode that hides Canvas navigation/sidebars and expands the video + quiz container to 100% of the tab viewport (`Esc` to exit) if a strict single-use LTI frame blocks cross-window loading.
   - Persistent playback speed controls (`−`, `1x`, `1.25x`, `1.5x`, `1.75x`, `2x`, `+`; `0.25x` steps from `0.5x` to `3.0x`) stored in `chrome.storage.local` and enforced across `loadedmetadata`, `play`, and `ratechange`.
   - `CC` caption toggle indicator when `<track>` subtitle/caption tracks are present.
 - **Playlist Navigation in Pop-Out Window:** Auto-hiding top hover/focus toolbar with `⏮ Back`, a video selector dropdown (`1/N: Video Title`), `Next ⏭`, live playback speed controls, and caption toggle. Automatically discovers Canvas tab-based playlists (`.enhanceable_content.tabs`), sequential headings + iframes, multiple video iframes, and MediaPlus/Kaltura playlist items.
@@ -34,7 +33,6 @@ A standalone Manifest V3 Chrome/Brave browser extension that lets you pop out Ca
    - Switch videos with **⏮ Back**, the **playlist dropdown**, or **Next ⏭** (or `Alt+Left` / `Alt+Right`).
    - Adjust persistent playback speed with **−0.25**, **1x / 1.25x / 1.5x / 1.75x / 2x**, or **+0.25** (or `[` / `]`).
    - Toggle native closed captions with **CC**.
-   - Click **⛶ Canvas Zen** (or **⛶ Zen Fit** on the Canvas page) if a strict LTI frame blocks cross-window display.
 4. Close the pop-out window anytime — your timestamp and playback speed stay synced.
 
 ## Development & Testing
@@ -55,7 +53,7 @@ npm test       # Run unit & integration test suites
 ├── scripts/lint.js          # Zero-dependency syntax + MV3 schema & CSP linter
 ├── src/
 │   ├── lib/                 # Pure testable modules (constants, url, speed, playlist, session, messaging)
-│   ├── content/             # Shadow DOM floating pill overlay, Zen Fit mode, and content orchestrator
+│   ├── content/             # Shadow DOM floating pill overlay and content orchestrator
 │   └── popout/              # Tileable pop-out window UI (HTML, CSS, JS)
 └── test/                    # Automated unit & DOM/messaging integration tests
 ```

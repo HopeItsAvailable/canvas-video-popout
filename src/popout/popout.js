@@ -94,7 +94,6 @@
     const speedBadge = doc.getElementById('cvp-speed-badge');
     const presetButtons = Array.from(doc.querySelectorAll('.cvp-speed-preset'));
     const ccBtn = doc.getElementById('cvp-cc-btn');
-    const zenFallbackBtn = doc.getElementById('cvp-zen-fallback-btn');
     const playerFrame = doc.getElementById('cvp-player-frame');
     const nativeVideo = doc.getElementById('cvp-native-video');
     const emptyState = doc.getElementById('cvp-empty-state');
@@ -107,6 +106,7 @@
     let hideTimer = null;
     let selectOpen = false;
     let destroyed = false;
+    let lastNativeSyncAt = 0;
 
     function announce(msg) {
       if (statusEl) {
@@ -221,6 +221,7 @@
       }
       teardownNativeVideo();
       if (!nativeVideo) return;
+      lastNativeSyncAt = 0;
 
       nativeVideo.src = item.src;
       if (Array.isArray(item.tracks)) {
@@ -390,20 +391,6 @@
       }
     }
 
-    async function handleZenFallback() {
-      if (!currentSession) return;
-      await messaging.sendRuntimeMessage(
-        {
-          type: MESSAGE_TYPES.TOGGLE_ZEN,
-          sessionId: currentSession.sessionId,
-          focusSource: true,
-          forceEnable: true
-        },
-        chromeApi
-      );
-      announce('Switched to Zen Fit on Canvas tab');
-    }
-
     if (prevBtn) {
       prevBtn.addEventListener('click', () => {
         showTopbar(true);
@@ -469,13 +456,6 @@
       });
     }
 
-    if (zenFallbackBtn) {
-      zenFallbackBtn.addEventListener('click', () => {
-        showTopbar(true);
-        handleZenFallback();
-      });
-    }
-
     const onReveal = () => showTopbar(true);
     if (hoverZone) hoverZone.addEventListener('mouseenter', onReveal);
     if (topbar) {
@@ -504,40 +484,48 @@
     }
     doc.addEventListener('keydown', onGlobalKeyDown);
 
+    function syncNativePlayback(force) {
+      if (!currentSession || !nativeVideo || nativeVideo.hidden) return;
+      const now = Date.now();
+      if (!force && now - lastNativeSyncAt < 1200) return;
+      lastNativeSyncAt = now;
+      const patch = {
+        currentTime: Number.isFinite(nativeVideo.currentTime) ? nativeVideo.currentTime : 0,
+        wasPlaying: !nativeVideo.paused,
+        playbackRate: currentRate
+      };
+      currentSession = session.updateSessionPlayback(currentSession, patch);
+      messaging.sendRuntimeMessage(
+        {
+          type: MESSAGE_TYPES.UPDATE_SESSION,
+          sessionId: currentSession.sessionId,
+          patch
+        },
+        chromeApi
+      );
+    }
+
     function onNativeTimeUpdate() {
       if (!currentSession || !nativeVideo || nativeVideo.hidden) return;
       currentSession = session.updateSessionPlayback(currentSession, {
         currentTime: nativeVideo.currentTime,
         wasPlaying: !nativeVideo.paused
       });
+      syncNativePlayback(false);
     }
+
+    function onNativeStateSync() {
+      syncNativePlayback(true);
+    }
+
     if (nativeVideo) {
       nativeVideo.addEventListener('timeupdate', onNativeTimeUpdate);
-      nativeVideo.addEventListener('pause', () => {
-        onNativeTimeUpdate();
-        if (currentSession) {
-          messaging.sendRuntimeMessage(
-            {
-              type: MESSAGE_TYPES.UPDATE_SESSION,
-              sessionId: currentSession.sessionId,
-              patch: { currentTime: nativeVideo.currentTime, wasPlaying: false }
-            },
-            chromeApi
-          );
-        }
-      });
+      nativeVideo.addEventListener('pause', onNativeStateSync);
+      nativeVideo.addEventListener('seeked', onNativeStateSync);
     }
 
     function onPageHide() {
-      if (!currentSession || !nativeVideo || nativeVideo.hidden) return;
-      messaging.sendRuntimeMessage(
-        {
-          type: MESSAGE_TYPES.UPDATE_SESSION,
-          sessionId: currentSession.sessionId,
-          patch: { currentTime: nativeVideo.currentTime, playbackRate: currentRate }
-        },
-        chromeApi
-      );
+      syncNativePlayback(true);
     }
     win.addEventListener('pagehide', onPageHide);
 
@@ -608,6 +596,11 @@
       if (hideTimer !== null) clearTimeout(hideTimer);
       teardownKeyboard();
       teardownNativeVideo();
+      if (nativeVideo) {
+        nativeVideo.removeEventListener('timeupdate', onNativeTimeUpdate);
+        nativeVideo.removeEventListener('pause', onNativeStateSync);
+        nativeVideo.removeEventListener('seeked', onNativeStateSync);
+      }
       doc.removeEventListener('keydown', onGlobalKeyDown);
       win.removeEventListener('pagehide', onPageHide);
       if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage) {

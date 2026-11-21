@@ -69,10 +69,6 @@ function buildPopoutDom(url) {
   ccBtn.id = 'cvp-cc-btn';
   toolbar.appendChild(ccBtn);
 
-  const zenBtn = doc.createElement('button');
-  zenBtn.id = 'cvp-zen-fallback-btn';
-  toolbar.appendChild(zenBtn);
-
   topbar.appendChild(toolbar);
   doc.body.appendChild(topbar);
 
@@ -210,7 +206,9 @@ test('popout window mounts native <video> with caption <track> and handles missi
     playbackRate: 1.75
   });
 
+  const sentMessages = [];
   chromeApi.runtime.sendMessage = async (msg) => {
+    sentMessages.push(msg);
     if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
       return { ok: true, session: structuredClone(nativeSession) };
     }
@@ -226,6 +224,24 @@ test('popout window mounts native <video> with caption <track> and handles missi
   assert.equal(video.playbackRate, 1.75);
   assert.equal(video.currentTime, 45);
   assert.equal(video.querySelectorAll('track').length, 1);
+
+  // Native playback throttles UPDATE_SESSION on timeupdate and flushes on seeked
+  video.paused = false;
+  video.currentTime = 62.5;
+  video.dispatchEvent({ type: 'timeupdate' });
+  video.currentTime = 63.0;
+  video.dispatchEvent({ type: 'timeupdate' });
+
+  const timeUpdates = sentMessages.filter((m) => m.type === constants.MESSAGE_TYPES.UPDATE_SESSION);
+  assert.equal(timeUpdates.length, 1);
+  assert.equal(timeUpdates[0].patch.currentTime, 62.5);
+  assert.equal(timeUpdates[0].patch.wasPlaying, true);
+
+  video.currentTime = 120.25;
+  video.dispatchEvent({ type: 'seeked' });
+  const afterSeek = sentMessages.filter((m) => m.type === constants.MESSAGE_TYPES.UPDATE_SESSION);
+  assert.equal(afterSeek.length, 2);
+  assert.equal(afterSeek[1].patch.currentTime, 120.25);
 
   ctrl.destroy();
 

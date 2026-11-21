@@ -8,8 +8,7 @@ const speedLib = require('../src/lib/speed.js');
 const playlistLib = require('../src/lib/playlist.js');
 const messagingLib = require('../src/lib/messaging.js');
 const overlayLib = require('../src/content/overlay.js');
-const zenLib = require('../src/content/zen.js');
-const { initContentScript } = require('../src/content/content.js');
+const { initContentScript, isHostedInExtensionPopout } = require('../src/content/content.js');
 const { createMockWindow } = require('./helpers/mock-dom.js');
 const { createMockChrome } = require('./helpers/mock-chrome.js');
 
@@ -19,8 +18,7 @@ const deps = {
   speed: speedLib,
   playlist: playlistLib,
   messaging: messagingLib,
-  overlay: overlayLib,
-  zen: zenLib
+  overlay: overlayLib
 };
 
 test('content script attaches floating pill to video, persists speed, toggles captions, pauses, and restores state', async () => {
@@ -73,10 +71,10 @@ test('content script attaches floating pill to video, persists speed, toggles ca
   ctrl.handleRuntimeMessage({ type: constants.MESSAGE_TYPES.PAUSE_ALL });
   assert.equal(video.paused, true);
 
-  // RESTORE_FROM_POPOUT syncs timestamp and speed
+  // RESTORE_FROM_POPOUT syncs timestamp and speed for native video src
   ctrl.handleRuntimeMessage({
     type: constants.MESSAGE_TYPES.RESTORE_FROM_POPOUT,
-    activeSrc: win.location.href,
+    activeSrc: 'https://cdn.instructuremedia.com/lecture.mp4',
     currentTime: 180.5,
     playbackRate: 2.0
   });
@@ -128,4 +126,20 @@ test('content script inside pop-out child iframe suppresses duplicate pill and s
   assert.equal(video.currentTime, 94.2);
 
   ctrl.destroy();
+});
+
+test('isHostedInExtensionPopout matches own extension origin and ignores other extensions when extOrigin is known', () => {
+  const chromeApi = createMockChrome();
+  assert.equal(
+    isHostedInExtensionPopout({ location: { ancestorOrigins: ['chrome-extension://mock-extension-id'] } }, chromeApi),
+    true
+  );
+  assert.equal(
+    isHostedInExtensionPopout({ location: { ancestorOrigins: ['chrome-extension://other-extension-id'] } }, chromeApi),
+    false
+  );
+  assert.equal(
+    isHostedInExtensionPopout({ location: { ancestorOrigins: ['chrome-extension://other-extension-id'] } }, null),
+    true
+  );
 });

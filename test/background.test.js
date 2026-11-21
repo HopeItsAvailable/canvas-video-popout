@@ -68,23 +68,42 @@ test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab
   assert.equal(fetched.session.playbackRate, 1.5);
   assert.equal(fetched.session.playlist.length, 2);
 
-  // Popout child iframe requests context: receives initialTime once, then 0 on subsequent loads
-  const firstCtx = await bgAfterRestart.dispatchMessage(
+  // Nested wrapper iframe receives initialTime without consuming it for the inner player frame
+  const outerCtx = await bgAfterRestart.dispatchMessage(
     { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },
     { tab: { id: res.tabId, windowId: res.windowId }, frameId: 9 }
   );
-  assert.equal(firstCtx.isPopoutChild, true);
-  assert.equal(firstCtx.initialTime, 75.5);
-  assert.equal(firstCtx.shouldAutoPlay, true);
-  assert.equal(firstCtx.playbackRate, 1.5);
+  assert.equal(outerCtx.isPopoutChild, true);
+  assert.equal(outerCtx.initialTime, 75.5);
+  assert.equal(outerCtx.shouldAutoPlay, true);
+  assert.equal(outerCtx.playbackRate, 1.5);
 
-  const secondCtx = await bgAfterRestart.dispatchMessage(
+  const innerCtx = await bgAfterRestart.dispatchMessage(
     { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },
     { tab: { id: res.tabId, windowId: res.windowId }, frameId: 10 }
   );
-  assert.equal(secondCtx.isPopoutChild, true);
-  assert.equal(secondCtx.initialTime, 0);
-  assert.equal(secondCtx.shouldAutoPlay, false);
+  assert.equal(innerCtx.isPopoutChild, true);
+  assert.equal(innerCtx.initialTime, 75.5);
+  assert.equal(innerCtx.shouldAutoPlay, true);
+
+  // Once a child frame reports video attachment/playback, initialTime is consumed
+  await bgAfterRestart.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE,
+      sessionId: res.sessionId,
+      currentTime: 76,
+      paused: false
+    },
+    { tab: { id: res.tabId, windowId: res.windowId }, frameId: 10 }
+  );
+
+  const afterAttachCtx = await bgAfterRestart.dispatchMessage(
+    { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },
+    { tab: { id: res.tabId, windowId: res.windowId }, frameId: 11 }
+  );
+  assert.equal(afterAttachCtx.isPopoutChild, true);
+  assert.equal(afterAttachCtx.initialTime, 0);
+  assert.equal(afterAttachCtx.shouldAutoPlay, false);
 });
 
 test('background broadcasts speed changes and restores playback state to source tab when popout closes', async () => {
@@ -149,7 +168,7 @@ test('background broadcasts speed changes and restores playback state to source 
   assert.equal(afterClose.ok, false);
 });
 
-test('background reuses existing pop-out window for the same source tab and routes TOGGLE_ZEN', async () => {
+test('background reuses existing pop-out window for the same source tab', async () => {
   const chromeApi = createMockChrome();
   const bg = createBackgroundController(chromeApi);
 
@@ -172,17 +191,53 @@ test('background reuses existing pop-out window for the same source tab and rout
   assert.equal(chromeApi._calls.windowsCreate.length, 1, 'should reuse existing popout window');
   assert.equal(second.windowId, first.windowId);
   assert.equal(chromeApi._calls.tabsUpdate.length, 1);
+});
 
-  await bg.dispatchMessage(
-    { type: MESSAGE_TYPES.TOGGLE_ZEN, sessionId: second.sessionId, focusSource: true, forceEnable: true },
-    { tab: { id: second.tabId }, frameId: 0 }
-  );
+test('background persists session before windows.create and tabs.update so early GET_SESSION succeeds', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
 
-  const zenCall = chromeApi._calls.tabMessages.find(
-    (c) => c.tabId === 88 && c.message.type === MESSAGE_TYPES.TOGGLE_ZEN
+  let earlyCreateSessionRes = null;
+  const origCreate = chromeApi.windows.create.bind(chromeApi.windows);
+  chromeApi.windows.create = async (createData) => {
+    const sessId = new URL(createData.url).searchParams.get('session');
+    earlyCreateSessionRes = await bg.dispatchMessage(
+      { type: MESSAGE_TYPES.GET_SESSION, sessionId: sessId },
+      { tab: { id: 500, windowId: 100 }, frameId: 0 }
+    );
+    return origCreate(createData);
+  };
+
+  let earlyUpdateSessionRes = null;
+  const origTabsUpdate = chromeApi.tabs.update.bind(chromeApi.tabs);
+  chromeApi.tabs.update = async (tabId, updateProperties) => {
+    const sessId = new URL(updateProperties.url).searchParams.get('session');
+    earlyUpdateSessionRes = await bg.dispatchMessage(
+      { type: MESSAGE_TYPES.GET_SESSION, sessionId: sessId },
+      { tab: { id: tabId, windowId: 100 }, frameId: 0 }
+    );
+    return origTabsUpdate(tabId, updateProperties);
+  };
+
+  const first = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'L1', src: 'https://mediaplus.asu.edu/embed/1', type: 'iframe' }]
+    },
+    { tab: { id: 91, windowId: 4 }, frameId: 0 }
   );
-  assert.ok(zenCall);
-  assert.equal(zenCall.message.forceEnable, true);
+  assert.equal(first.ok, true);
+  assert.equal(earlyCreateSessionRes && earlyCreateSessionRes.ok, true);
+
+  const second = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'L2', src: 'https://mediaplus.asu.edu/embed/2', type: 'iframe' }]
+    },
+    { tab: { id: 91, windowId: 4 }, frameId: 0 }
+  );
+  assert.equal(second.ok, true);
+  assert.equal(earlyUpdateSessionRes && earlyUpdateSessionRes.ok, true);
 });
 
 test('background OPEN_POPOUT falls back to visibleActiveSrc when redirected subframe URL differs from LTI wrapper', async () => {
