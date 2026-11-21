@@ -286,3 +286,57 @@ test('pop-out child iframe defers POPOUT_PLAYBACK_UPDATE until loadedmetadata ap
 
   ctrl.destroy();
 });
+
+test('early SUBFRAME_READY and HIDE_IFRAME_PILL arriving before top-frame bootstrap hide outer LTI pill', async () => {
+  const { win, doc } = createMockWindow('https://canvas.asu.edu/courses/261700/pages/lecture');
+  const chromeApi = createMockChrome();
+
+  let resolveContext;
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
+      return new Promise((resolve) => {
+        resolveContext = resolve;
+      });
+    }
+    return { ok: true };
+  };
+
+  const wrap = doc.createElement('div');
+  const iframe = doc.createElement('iframe');
+  iframe.setAttribute(
+    'src',
+    'https://canvas.asu.edu/courses/261700/external_tools/retrieve?url=https%3A%2F%2Fcdnapisec.kaltura.com%2Fembed%2Fv1'
+  );
+  const outerLtiWin = { parent: win };
+  const innerKalturaWin = { parent: outerLtiWin };
+  iframe.contentWindow = outerLtiWin;
+  wrap.appendChild(iframe);
+  doc.body.appendChild(wrap);
+
+  const ctrl = initContentScript(win, doc, chromeApi, deps);
+  await new Promise((r) => setImmediate(r));
+
+  // Child frame posts SUBFRAME_READY before top-frame GET_FRAME_CONTEXT resolves
+  win.dispatchEvent({
+    type: 'message',
+    source: innerKalturaWin,
+    data: {
+      channel: constants.POST_MESSAGE_CHANNEL,
+      nonce: 'nonce-early',
+      type: 'SUBFRAME_READY',
+      href: 'https://cdnapisec.kaltura.com/embed/v1'
+    }
+  });
+
+  // Now top-frame bootstrap resolves and scans DOM
+  resolveContext({ ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-early' });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  const host = wrap.querySelector(`[${overlayLib.OVERLAY_HOST_ATTR}]`);
+  assert.ok(host && host.shadowRoot, 'outer LTI iframe wrapper should exist');
+  const pill = host.shadowRoot.querySelector('.cvp-pill');
+  assert.equal(pill.getAttribute('data-hidden'), 'true', 'early SUBFRAME_READY must hide fallback pill once attached');
+
+  ctrl.destroy();
+});

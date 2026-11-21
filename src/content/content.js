@@ -158,6 +158,9 @@
 
     const videoEntries = new Map(); // videoEl -> { speedCtrl, pill, container, cleanupFns }
     const iframeEntries = new Map(); // iframeEl -> { wrapper, pill, src }
+    const readySubframeUrls = new Set();
+    const readySubframeSources = new Set();
+    const pendingSubframeMessages = [];
     let scanScheduled = false;
 
     function persistPreferredRate(rate) {
@@ -442,6 +445,12 @@
       });
 
       iframeEntries.set(iframe, { wrapper, pill, src });
+
+      // If a child frame inside this iframe already announced readiness before attachIframe ran,
+      // hide the fallback pill immediately so duplicate pills never appear.
+      if (isIframeAlreadyReady(iframe, src)) {
+        pill.setHidden(true);
+      }
     }
 
     function isNodeConnected(node) {
@@ -514,7 +523,25 @@
       return false;
     }
 
+    function isIframeAlreadyReady(iframe, src) {
+      for (const source of readySubframeSources) {
+        if (isDescendantWindow(source, iframe.contentWindow)) {
+          return true;
+        }
+      }
+      if (src) {
+        for (const frameUrl of readySubframeUrls) {
+          if (url.urlsMatchLoosely(src, frameUrl)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     function hideIframePillByUrlOrSource(frameUrl, eventSource) {
+      if (frameUrl) readySubframeUrls.add(frameUrl);
+      if (eventSource) readySubframeSources.add(eventSource);
       for (const [iframe, entry] of iframeEntries.entries()) {
         const matchedSource = eventSource && isDescendantWindow(eventSource, iframe.contentWindow);
         const matchedUrl = frameUrl && url.urlsMatchLoosely(entry.src, frameUrl);
@@ -646,9 +673,16 @@
     }
 
     function onWindowMessage(event) {
-      if (!isTopFrame || !tabNonce) return;
+      if (!isTopFrame) return;
       const data = event && event.data;
-      if (!data || data.channel !== POST_MESSAGE_CHANNEL || data.nonce !== tabNonce) return;
+      if (!data || data.channel !== POST_MESSAGE_CHANNEL) return;
+      if (!tabNonce) {
+        if (pendingSubframeMessages.length < 32) {
+          pendingSubframeMessages.push({ data, source: event.source });
+        }
+        return;
+      }
+      if (data.nonce !== tabNonce) return;
       if (data.type === 'SUBFRAME_READY') {
         hideIframePillByUrlOrSource(data.href, event.source);
       }
@@ -715,6 +749,12 @@
           }
         } else if (ctx.tabNonce) {
           tabNonce = ctx.tabNonce;
+          while (pendingSubframeMessages.length > 0) {
+            const pending = pendingSubframeMessages.shift();
+            if (pending.data && pending.data.nonce === tabNonce && pending.data.type === 'SUBFRAME_READY') {
+              hideIframePillByUrlOrSource(pending.data.href, pending.source);
+            }
+          }
         }
       }
 
