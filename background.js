@@ -81,16 +81,29 @@
       return { width, height };
     }
 
+    const pendingTabNonces = new Map();
+
     async function getOrCreateTabNonce(tabId) {
       if (!Number.isInteger(tabId)) return '';
-      const data = await messaging.storageGet(sessionArea(), [STORAGE_KEYS.TAB_NONCES]);
-      const nonces = data[STORAGE_KEYS.TAB_NONCES] || {};
       const key = String(tabId);
-      if (nonces[key]) return nonces[key];
-      const nonce = session.createSessionId();
-      nonces[key] = nonce;
-      await messaging.storageSet(sessionArea(), { [STORAGE_KEYS.TAB_NONCES]: nonces });
-      return nonce;
+      if (pendingTabNonces.has(key)) {
+        return pendingTabNonces.get(key);
+      }
+      const promise = (async () => {
+        const data = await messaging.storageGet(sessionArea(), [STORAGE_KEYS.TAB_NONCES]);
+        const nonces = data[STORAGE_KEYS.TAB_NONCES] || {};
+        if (nonces[key]) return nonces[key];
+        const nonce = session.createSessionId();
+        nonces[key] = nonce;
+        await messaging.storageSet(sessionArea(), { [STORAGE_KEYS.TAB_NONCES]: nonces });
+        return nonce;
+      })();
+      pendingTabNonces.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        pendingTabNonces.delete(key);
+      }
     }
 
     async function clearTabNonce(tabId) {

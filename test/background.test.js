@@ -275,3 +275,18 @@ test('background OPEN_POPOUT falls back to visibleActiveSrc when redirected subf
   );
   assert.equal(fetched.session.activeIndex, 1);
 });
+
+test('concurrent GET_FRAME_CONTEXT calls for the same tab receive identical tabNonce', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const [topCtx, childCtx, nestedCtx] = await Promise.all([
+    bg.dispatchMessage({ type: MESSAGE_TYPES.GET_FRAME_CONTEXT }, { tab: { id: 303 }, frameId: 0 }),
+    bg.dispatchMessage({ type: MESSAGE_TYPES.GET_FRAME_CONTEXT }, { tab: { id: 303 }, frameId: 2 }),
+    bg.dispatchMessage({ type: MESSAGE_TYPES.GET_FRAME_CONTEXT }, { tab: { id: 303 }, frameId: 5 })
+  ]);
+
+  assert.ok(topCtx.tabNonce, 'top frame should receive a non-empty tabNonce');
+  assert.equal(childCtx.tabNonce, topCtx.tabNonce, 'child frame must receive the exact same tabNonce');
+  assert.equal(nestedCtx.tabNonce, topCtx.tabNonce, 'nested frame must receive the exact same tabNonce');
+});

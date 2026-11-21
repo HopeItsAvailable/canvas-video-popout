@@ -143,3 +143,87 @@ test('isHostedInExtensionPopout matches own extension origin and ignores other e
     true
   );
 });
+
+test('hidden video inside an inactive tab keeps floating pill in its wrapper instead of escaping to a visible ancestor', async () => {
+  const { win, doc } = createMockWindow('https://canvas.asu.edu/courses/261700/pages/lecture');
+  const chromeApi = createMockChrome();
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
+      return { ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-hidden' };
+    }
+    return { ok: true };
+  };
+
+  const tabsContainer = doc.createElement('div');
+  tabsContainer.getBoundingClientRect = () => ({ width: 800, height: 500 });
+  const hiddenPanel = doc.createElement('div');
+  hiddenPanel.getBoundingClientRect = () => ({ width: 0, height: 0 });
+  const playerWrap = doc.createElement('div');
+  playerWrap.getBoundingClientRect = () => ({ width: 0, height: 0 });
+  const video = doc.createElement('video');
+  video.setAttribute('src', 'https://canvas.asu.edu/media/lecture3.webm');
+  video.getBoundingClientRect = () => ({ width: 0, height: 0 });
+
+  playerWrap.appendChild(video);
+  hiddenPanel.appendChild(playerWrap);
+  tabsContainer.appendChild(hiddenPanel);
+  doc.body.appendChild(tabsContainer);
+
+  const ctrl = initContentScript(win, doc, chromeApi, deps);
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(
+    playerWrap.children.some((c) => c.hasAttribute && c.hasAttribute(overlayLib.OVERLAY_HOST_ATTR)),
+    'pill should remain inside the hidden video wrapper'
+  );
+  assert.equal(
+    tabsContainer.children.some((c) => c.hasAttribute && c.hasAttribute(overlayLib.OVERLAY_HOST_ATTR)),
+    false,
+    'pill must not escape onto the visible tabs container'
+  );
+
+  ctrl.destroy();
+});
+
+test('nested child iframe SUBFRAME_READY hides outer LTI iframe fallback pill via window.parent ancestry', async () => {
+  const { win, doc } = createMockWindow('https://canvas.asu.edu/courses/261700/pages/lecture');
+  const chromeApi = createMockChrome();
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
+      return { ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-nested' };
+    }
+    return { ok: true };
+  };
+
+  const wrap = doc.createElement('div');
+  const iframe = doc.createElement('iframe');
+  iframe.setAttribute('src', 'https://canvas.asu.edu/courses/261700/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2Fembed%2F1');
+  const outerLtiWin = { parent: win };
+  const innerKalturaWin = { parent: outerLtiWin };
+  iframe.contentWindow = outerLtiWin;
+  wrap.appendChild(iframe);
+  doc.body.appendChild(wrap);
+
+  const ctrl = initContentScript(win, doc, chromeApi, deps);
+  await new Promise((r) => setImmediate(r));
+
+  const host = wrap.querySelector(`[${overlayLib.OVERLAY_HOST_ATTR}]`);
+  assert.ok(host && host.shadowRoot, 'outer LTI iframe should receive fallback pill initially');
+  const pill = host.shadowRoot.querySelector('.cvp-pill');
+  assert.notEqual(pill.getAttribute('data-hidden'), 'true');
+
+  win.dispatchEvent({
+    type: 'message',
+    source: innerKalturaWin,
+    data: {
+      channel: constants.POST_MESSAGE_CHANNEL,
+      nonce: 'nonce-nested',
+      type: 'SUBFRAME_READY',
+      href: 'https://cdnapisec.kaltura.com/p/1234/embed/lecture1'
+    }
+  });
+
+  assert.equal(pill.getAttribute('data-hidden'), 'true', 'outer LTI fallback pill must hide when nested Kaltura frame is ready');
+
+  ctrl.destroy();
+});

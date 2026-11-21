@@ -98,6 +98,12 @@
     if (!candidate || candidate === doc.body || candidate === doc.documentElement) {
       return doc.body || doc.documentElement;
     }
+    // If the video itself is currently hidden (e.g. inside an inactive Canvas tab),
+    // keep the pill attached to its immediate wrapper so it doesn't escape onto a visible ancestor.
+    const videoRect = typeof video.getBoundingClientRect === 'function' ? video.getBoundingClientRect() : null;
+    if (videoRect && videoRect.width === 0 && videoRect.height === 0) {
+      return candidate;
+    }
     // Prefer the nearest player wrapper that isn't zero-sized.
     let depth = 0;
     while (candidate && candidate !== doc.body && depth < 3) {
@@ -493,9 +499,28 @@
       }
     }
 
+    function isDescendantWindow(candidateWin, ancestorWin) {
+      if (!candidateWin || !ancestorWin) return false;
+      if (candidateWin === ancestorWin) return true;
+      try {
+        let cur = candidateWin;
+        let depth = 0;
+        while (cur && cur !== win && depth < 10) {
+          const parent = cur.parent;
+          if (!parent || parent === cur) break;
+          if (parent === ancestorWin) return true;
+          cur = parent;
+          depth += 1;
+        }
+      } catch {
+        // Ignore cross-origin security restrictions.
+      }
+      return false;
+    }
+
     function hideIframePillByUrlOrSource(frameUrl, eventSource) {
       for (const [iframe, entry] of iframeEntries.entries()) {
-        const matchedSource = eventSource && iframe.contentWindow === eventSource;
+        const matchedSource = eventSource && isDescendantWindow(eventSource, iframe.contentWindow);
         const matchedUrl = frameUrl && url.urlsMatchLoosely(entry.src, frameUrl);
         if (matchedSource || matchedUrl) {
           if (entry.pill) entry.pill.setHidden(true);
