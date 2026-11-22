@@ -1,18 +1,15 @@
 (function (root, factory) {
   'use strict';
-  const speedLib =
-    (typeof module === 'object' && module.exports && require('./speed.js')) ||
-    (root.__CVP__ && root.__CVP__.speed);
   const urlLib =
     (typeof module === 'object' && module.exports && require('./url.js')) ||
     (root.__CVP__ && root.__CVP__.url);
-  const api = factory(speedLib, urlLib);
+  const api = factory(urlLib);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
   root.__CVP__ = root.__CVP__ || {};
   root.__CVP__.session = api;
-})(typeof globalThis !== 'undefined' ? globalThis : self, function (speedLib, urlLib) {
+})(typeof globalThis !== 'undefined' ? globalThis : self, function (urlLib) {
   'use strict';
 
   function createSessionId(now, rand) {
@@ -70,7 +67,6 @@
     const data = input || {};
     const playlist = sanitizePlaylist(data.playlist);
     const activeIndex = clampIndex(data.activeIndex, playlist.length);
-    const playbackRate = speedLib ? speedLib.clampSpeed(data.playbackRate) : 1;
 
     return {
       sessionId: data.sessionId || createSessionId(),
@@ -85,9 +81,6 @@
       currentTime: sanitizeTime(data.currentTime),
       initialTimeConsumed: false,
       wasPlaying: Boolean(data.wasPlaying),
-      playbackRate,
-      hasCaptions: Boolean(data.hasCaptions),
-      captionsEnabled: Boolean(data.captionsEnabled),
       createdAt: Number.isFinite(data.createdAt) ? data.createdAt : Date.now()
     };
   }
@@ -98,19 +91,6 @@
     }
     const idx = clampIndex(session.activeIndex, session.playlist.length);
     return session.playlist[idx] || null;
-  }
-
-  function canStepBack(session) {
-    return Boolean(session && Array.isArray(session.playlist) && session.activeIndex > 0);
-  }
-
-  function canStepNext(session) {
-    return Boolean(
-      session &&
-        Array.isArray(session.playlist) &&
-        session.playlist.length > 0 &&
-        session.activeIndex < session.playlist.length - 1
-    );
   }
 
   function navigateSession(session, targetIndex) {
@@ -125,15 +105,8 @@
       ...session,
       activeIndex: nextIndex,
       currentTime: 0,
-      initialTimeConsumed: true,
-      hasCaptions: false,
-      captionsEnabled: false
+      initialTimeConsumed: true
     };
-  }
-
-  function stepSession(session, delta) {
-    if (!session) return session;
-    return navigateSession(session, session.activeIndex + (Number(delta) || 0));
   }
 
   function updateSessionPlayback(session, patch) {
@@ -142,17 +115,8 @@
     if (patch.currentTime !== undefined) {
       next.currentTime = sanitizeTime(patch.currentTime);
     }
-    if (patch.playbackRate !== undefined && speedLib) {
-      next.playbackRate = speedLib.clampSpeed(patch.playbackRate);
-    }
     if (patch.wasPlaying !== undefined) {
       next.wasPlaying = Boolean(patch.wasPlaying);
-    }
-    if (patch.hasCaptions !== undefined) {
-      next.hasCaptions = Boolean(patch.hasCaptions);
-    }
-    if (patch.captionsEnabled !== undefined) {
-      next.captionsEnabled = Boolean(patch.captionsEnabled);
     }
     if (patch.initialTimeConsumed !== undefined) {
       next.initialTimeConsumed = Boolean(patch.initialTimeConsumed);
@@ -167,10 +131,7 @@
     sanitizeTime,
     createSession,
     getActiveItem,
-    canStepBack,
-    canStepNext,
     navigateSession,
-    stepSession,
     updateSessionPlayback
   });
 });

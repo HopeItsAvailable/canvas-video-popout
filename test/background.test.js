@@ -6,7 +6,7 @@ const { createBackgroundController } = require('../background.js');
 const constants = require('../src/lib/constants.js');
 const { createMockChrome } = require('./helpers/mock-chrome.js');
 
-const { MESSAGE_TYPES, STORAGE_KEYS } = constants;
+const { MESSAGE_TYPES } = constants;
 
 test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab, and creates regular tileable popup window', async () => {
   const chromeApi = createMockChrome();
@@ -32,8 +32,7 @@ test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab
       type: MESSAGE_TYPES.OPEN_POPOUT,
       activeSrc: 'https://mediaplus.asu.edu/embed/v2',
       currentTime: 75.5,
-      wasPlaying: true,
-      playbackRate: 1.5
+      wasPlaying: true
     },
     { tab: { id: sourceTabId, windowId: 7, title: 'Canvas' }, frameId: 3, url: 'https://mediaplus.asu.edu/embed/v2' }
   );
@@ -65,7 +64,6 @@ test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab
   assert.equal(fetched.ok, true);
   assert.equal(fetched.session.activeIndex, 1);
   assert.equal(fetched.session.currentTime, 75.5);
-  assert.equal(fetched.session.playbackRate, 1.5);
   assert.equal(fetched.session.playlist.length, 2);
 
   // Nested wrapper iframe receives initialTime without consuming it for the inner player frame
@@ -76,7 +74,6 @@ test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab
   assert.equal(outerCtx.isPopoutChild, true);
   assert.equal(outerCtx.initialTime, 75.5);
   assert.equal(outerCtx.shouldAutoPlay, true);
-  assert.equal(outerCtx.playbackRate, 1.5);
 
   const innerCtx = await bgAfterRestart.dispatchMessage(
     { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },
@@ -106,7 +103,7 @@ test('background OPEN_POPOUT extracts playlist from top frame, pauses source tab
   assert.equal(afterAttachCtx.shouldAutoPlay, false);
 });
 
-test('background broadcasts speed changes and restores playback state to source tab when popout closes', async () => {
+test('background restores playback timestamp to source tab when popout closes', async () => {
   const chromeApi = createMockChrome();
   const bg = createBackgroundController(chromeApi);
 
@@ -115,26 +112,10 @@ test('background broadcasts speed changes and restores playback state to source 
       type: MESSAGE_TYPES.OPEN_POPOUT,
       playlist: [{ index: 0, title: 'Lecture 1', src: 'https://mediaplus.asu.edu/embed/l1', type: 'iframe' }],
       activeIndex: 0,
-      currentTime: 20,
-      playbackRate: 1.25
+      currentTime: 20
     },
     { tab: { id: 15, windowId: 2 }, frameId: 0 }
   );
-
-  // Broadcast new speed 1.75x from popout window
-  const speedRes = await bg.dispatchMessage(
-    {
-      type: MESSAGE_TYPES.BROADCAST_SPEED_TO_TAB,
-      sessionId: opened.sessionId,
-      playbackRate: 1.75
-    },
-    { tab: { id: opened.tabId, windowId: opened.windowId }, frameId: 0 }
-  );
-  assert.equal(speedRes.ok, true);
-  assert.equal(speedRes.playbackRate, 1.75);
-
-  const stored = await chromeApi.storage.local.get(STORAGE_KEYS.PLAYBACK_RATE);
-  assert.equal(stored[STORAGE_KEYS.PLAYBACK_RATE], 1.75);
 
   // Hosted iframe sends live timestamp update
   await bg.dispatchMessage(
@@ -142,14 +123,12 @@ test('background broadcasts speed changes and restores playback state to source 
       type: MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE,
       sessionId: opened.sessionId,
       currentTime: 215.4,
-      paused: false,
-      hasCaptions: true,
-      captionsEnabled: true
+      paused: false
     },
     { tab: { id: opened.tabId, windowId: opened.windowId }, frameId: 5 }
   );
 
-  // Pop-out window closes -> source tab receives RESTORE_FROM_POPOUT with latest time & speed
+  // Pop-out window closes -> source tab receives RESTORE_FROM_POPOUT with latest time
   await bg.handleWindowRemoved(opened.windowId);
 
   const restoreCall = chromeApi._calls.tabMessages.find(
@@ -157,7 +136,6 @@ test('background broadcasts speed changes and restores playback state to source 
   );
   assert.ok(restoreCall, 'expected RESTORE_FROM_POPOUT on source tab');
   assert.equal(restoreCall.message.currentTime, 215.4);
-  assert.equal(restoreCall.message.playbackRate, 1.75);
   assert.equal(restoreCall.message.activeSrc, 'https://mediaplus.asu.edu/embed/l1');
 
   // Session should be cleaned up after close

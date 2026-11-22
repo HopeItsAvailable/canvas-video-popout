@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Canvas Video Pop-Out",
   "version": "1.0.0",
-  "description": "Pop out Canvas lecture videos into a clean, tileable window while preserving in-video quizzes, closed captions, persistent playback speed, and playlist navigation.",
+  "description": "Pop out Canvas lecture videos into a clean, tileable window while preserving in-video quizzes and captions, with a draggable pop-out overlay.",
   "permissions": [
     "storage",
     "tabs",
@@ -56,7 +56,7 @@
       "js": [
         "src/lib/constants.js",
         "src/lib/url.js",
-        "src/lib/speed.js",
+        "src/lib/drag.js",
         "src/lib/playlist.js",
         "src/lib/messaging.js",
         "src/content/overlay.js",

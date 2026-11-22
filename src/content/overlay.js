@@ -1,15 +1,15 @@
 (function (root, factory) {
   'use strict';
-  const speedLib =
-    (typeof module === 'object' && module.exports && require('../lib/speed.js')) ||
-    (root.__CVP__ && root.__CVP__.speed);
-  const api = factory(speedLib);
+  const dragLib =
+    (typeof module === 'object' && module.exports && require('../lib/drag.js')) ||
+    (root.__CVP__ && root.__CVP__.drag);
+  const api = factory(dragLib);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
   root.__CVP__ = root.__CVP__ || {};
   root.__CVP__.overlay = api;
-})(typeof globalThis !== 'undefined' ? globalThis : self, function (speedLib) {
+})(typeof globalThis !== 'undefined' ? globalThis : self, function (dragLib) {
   'use strict';
 
   const OVERLAY_HOST_ATTR = 'data-cvp-overlay-host';
@@ -32,7 +32,6 @@
       pointer-events: auto;
       display: inline-flex;
       align-items: center;
-      flex-wrap: wrap;
       gap: 4px;
       padding: 4px 6px;
       border-radius: 999px;
@@ -44,9 +43,17 @@
       color: #f4f6fb;
       opacity: 0.96;
       max-width: calc(100vw - 24px);
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
     }
 
-    .cvp-pill[data-idle="true"]:not(:hover):not(:focus-within) {
+    .cvp-pill[data-dragging="true"] {
+      cursor: grabbing;
+      opacity: 1;
+    }
+
+    .cvp-pill[data-idle="true"]:not(:hover):not(:focus-within):not([data-dragging="true"]) {
       opacity: 0.18;
     }
 
@@ -56,25 +63,29 @@
 
     @media (prefers-reduced-motion: no-preference) {
       .cvp-pill {
-        transition: opacity 180ms ease, transform 180ms ease;
+        transition: opacity 180ms ease;
       }
       .cvp-btn {
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
       }
     }
 
-    .cvp-group {
+    .cvp-drag-handle {
       display: inline-flex;
       align-items: center;
-      gap: 2px;
+      justify-content: center;
+      min-inline-size: 16px;
+      min-block-size: 24px;
+      color: rgba(244, 246, 251, 0.62);
+      font-size: 13px;
+      letter-spacing: -1px;
+      cursor: grab;
+      user-select: none;
     }
 
-    .cvp-sep {
-      display: inline-block;
-      width: 0;
-      height: 16px;
-      border-left: 1px solid rgba(255, 255, 255, 0.22);
-      margin: 0 2px;
+    .cvp-pill[data-dragging="true"] .cvp-drag-handle {
+      cursor: grabbing;
+      color: #ffd55a;
     }
 
     .cvp-btn {
@@ -85,7 +96,7 @@
       border-radius: 999px;
       min-inline-size: 24px;
       min-block-size: 24px;
-      padding: 0 7px;
+      padding: 0 8px;
       font: inherit;
       font-weight: 600;
       letter-spacing: 0.01em;
@@ -104,29 +115,10 @@
       color: #ffd55a;
     }
 
-    .cvp-btn[aria-pressed="true"] {
-      background: #ffc627;
-      border-color: #ffe082;
-      color: #121520;
-    }
-
-    .cvp-btn[aria-disabled="true"] {
-      opacity: 0.42;
-      cursor: default;
-    }
-
     @media (hover: hover) {
-      .cvp-btn:hover:not([aria-disabled="true"]) {
-        background: rgba(255, 255, 255, 0.14);
-        color: #ffffff;
-      }
-      .cvp-btn--primary:hover:not([aria-disabled="true"]) {
+      .cvp-btn--primary:hover {
         background: rgba(255, 198, 39, 0.32);
         color: #ffe58f;
-      }
-      .cvp-btn[aria-pressed="true"]:hover:not([aria-disabled="true"]) {
-        background: #ffd24d;
-        color: #0d1018;
       }
     }
 
@@ -135,41 +127,11 @@
       outline-offset: 2px;
     }
 
-    .cvp-badge {
-      padding: 0 6px;
-      min-block-size: 24px;
-      display: inline-flex;
-      align-items: center;
-      border-radius: 999px;
-      background: rgba(255, 198, 39, 0.2);
-      border: 1px solid rgba(255, 198, 39, 0.45);
-      color: #ffd55a;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .cvp-badge[hidden],
-    .cvp-btn[hidden] {
-      display: none;
-    }
-
-    .cvp-sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
-
     @media (pointer: coarse) {
       .cvp-btn {
         min-inline-size: 32px;
         min-block-size: 32px;
-        padding: 0 9px;
+        padding: 0 10px;
       }
     }
 
@@ -183,106 +145,17 @@
         color: ButtonText;
         border-color: ButtonText;
       }
-      .cvp-btn[aria-pressed="true"] {
-        background: Highlight;
-        color: HighlightText;
-        border-color: Highlight;
-      }
-      .cvp-sep {
-        border-left-color: ButtonText;
-      }
     }
   `;
-
-  function wireToolbarRovingTabindex(toolbarEl) {
-    const supportsFocusgroup =
-      typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
-    if (supportsFocusgroup) return () => {};
-
-    function getItems() {
-      return Array.from(toolbarEl.querySelectorAll('button:not([hidden])'));
-    }
-
-    function initTabIndexes() {
-      const items = getItems();
-      const hasZero = items.some((b) => b.tabIndex === 0);
-      items.forEach((b, idx) => {
-        b.tabIndex = hasZero ? (b.tabIndex === 0 ? 0 : -1) : idx === 0 ? 0 : -1;
-      });
-    }
-
-    initTabIndexes();
-
-    function onFocusIn(event) {
-      const items = getItems();
-      if (!items.includes(event.target)) return;
-      items.forEach((b) => {
-        b.tabIndex = b === event.target ? 0 : -1;
-      });
-    }
-
-    function onKeyDown(event) {
-      const items = getItems();
-      if (items.length === 0) return;
-      const currentIdx = items.indexOf(event.target);
-      if (currentIdx === -1) return;
-
-      const isRtl =
-        typeof getComputedStyle === 'function' &&
-        getComputedStyle(toolbarEl).direction === 'rtl';
-
-      let nextIdx = -1;
-      if (event.key === 'ArrowRight') {
-        nextIdx = (currentIdx + (isRtl ? -1 : 1) + items.length) % items.length;
-      } else if (event.key === 'ArrowLeft') {
-        nextIdx = (currentIdx + (isRtl ? 1 : -1) + items.length) % items.length;
-      } else if (event.key === 'Home') {
-        nextIdx = 0;
-      } else if (event.key === 'End') {
-        nextIdx = items.length - 1;
-      } else {
-        return;
-      }
-
-      event.preventDefault();
-      const nextEl = items[nextIdx];
-      items.forEach((b) => {
-        b.tabIndex = b === nextEl ? 0 : -1;
-      });
-      nextEl.focus();
-    }
-
-    toolbarEl.addEventListener('focusin', onFocusIn);
-    toolbarEl.addEventListener('keydown', onKeyDown);
-
-    return () => {
-      toolbarEl.removeEventListener('focusin', onFocusIn);
-      toolbarEl.removeEventListener('keydown', onKeyDown);
-    };
-  }
-
-  function makeButton(doc, opts) {
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.className = opts.className ? `cvp-btn ${opts.className}` : 'cvp-btn';
-    btn.textContent = opts.text;
-    if (opts.ariaLabel) btn.setAttribute('aria-label', opts.ariaLabel);
-    if (opts.title) btn.setAttribute('title', opts.title);
-    if (opts.pressed !== undefined) btn.setAttribute('aria-pressed', String(Boolean(opts.pressed)));
-    if (opts.dataAttr) btn.setAttribute(opts.dataAttr.name, opts.dataAttr.value);
-    return btn;
-  }
 
   function createFloatingPill(options) {
     const {
       container,
       doc = container && container.ownerDocument,
-      initialRate = 1.0,
-      hasCaptions = false,
-      captionsEnabled = false,
+      win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null),
+      initialPosition = null,
       onPopout,
-      onSpeedChange,
-      onCaptionsToggle
+      onPositionChange
     } = options || {};
 
     if (!container || !doc) {
@@ -311,138 +184,36 @@
     const toolbar = doc.createElement('div');
     toolbar.className = 'cvp-pill';
     toolbar.setAttribute('role', 'toolbar');
-    toolbar.setAttribute('focusgroup', 'toolbar wrap');
-    toolbar.setAttribute('aria-label', 'Canvas video controls');
+    toolbar.setAttribute('aria-label', 'Canvas video pop-out controls');
     toolbar.setAttribute('data-idle', 'false');
 
-    // Window actions group
-    const actionGroup = doc.createElement('div');
-    actionGroup.className = 'cvp-group';
-    actionGroup.setAttribute('role', 'group');
-    actionGroup.setAttribute('aria-label', 'Pop-out actions');
+    const dragHandle = doc.createElement('span');
+    dragHandle.className = 'cvp-drag-handle';
+    dragHandle.setAttribute('aria-hidden', 'true');
+    dragHandle.setAttribute('title', 'Drag to move');
+    dragHandle.setAttribute('data-cvp-drag-handle', 'true');
+    dragHandle.textContent = '⠿';
+    toolbar.appendChild(dragHandle);
 
-    const popoutBtn = makeButton(doc, {
-      text: '⧉ Pop Out',
-      ariaLabel: 'Pop out video into a clean tileable window',
-      title: 'Pop out video',
-      className: 'cvp-btn--primary',
-      dataAttr: { name: 'data-cvp-action', value: 'popout' }
-    });
-    actionGroup.appendChild(popoutBtn);
-
-    toolbar.appendChild(actionGroup);
-
-    const sep1 = doc.createElement('span');
-    sep1.className = 'cvp-sep';
-    sep1.setAttribute('role', 'separator');
-    sep1.setAttribute('aria-orientation', 'vertical');
-    toolbar.appendChild(sep1);
-
-    // Speed controls group
-    const speedGroup = doc.createElement('div');
-    speedGroup.className = 'cvp-group';
-    speedGroup.setAttribute('role', 'group');
-    speedGroup.setAttribute('aria-label', 'Playback speed');
-
-    const stepDownBtn = makeButton(doc, {
-      text: '−',
-      ariaLabel: 'Decrease playback speed by 0.25x',
-      title: 'Decrease speed (-0.25x)',
-      dataAttr: { name: 'data-cvp-action', value: 'speed-down' }
-    });
-    speedGroup.appendChild(stepDownBtn);
-
-    const presets = speedLib ? speedLib.SPEED_PRESETS : [1, 1.25, 1.5, 1.75, 2];
-    const presetButtons = new Map();
-    for (const rate of presets) {
-      const label = speedLib ? speedLib.formatSpeed(rate) : `${rate}x`;
-      const btn = makeButton(doc, {
-        text: label,
-        ariaLabel: `Set playback speed to ${label}`,
-        title: `Playback speed ${label}`,
-        pressed: false,
-        dataAttr: { name: 'data-cvp-speed', value: String(rate) }
-      });
-      presetButtons.set(rate, btn);
-      speedGroup.appendChild(btn);
-    }
-
-    const customBadge = doc.createElement('span');
-    customBadge.className = 'cvp-badge';
-    customBadge.hidden = true;
-    customBadge.setAttribute('aria-label', 'Current playback speed');
-    speedGroup.appendChild(customBadge);
-
-    const stepUpBtn = makeButton(doc, {
-      text: '+',
-      ariaLabel: 'Increase playback speed by 0.25x',
-      title: 'Increase speed (+0.25x)',
-      dataAttr: { name: 'data-cvp-action', value: 'speed-up' }
-    });
-    speedGroup.appendChild(stepUpBtn);
-
-    toolbar.appendChild(speedGroup);
-
-    // Caption toggle button (shown when captions/tracks exist)
-    const ccSep = doc.createElement('span');
-    ccSep.className = 'cvp-sep';
-    ccSep.setAttribute('role', 'separator');
-    ccSep.setAttribute('aria-orientation', 'vertical');
-
-    const ccBtn = makeButton(doc, {
-      text: 'CC',
-      ariaLabel: 'Toggle closed captions',
-      title: 'Toggle closed captions',
-      pressed: captionsEnabled,
-      dataAttr: { name: 'data-cvp-action', value: 'captions' }
-    });
-
-    toolbar.appendChild(ccSep);
-    toolbar.appendChild(ccBtn);
-
-    const statusLive = doc.createElement('p');
-    statusLive.className = 'cvp-sr-only';
-    statusLive.setAttribute('role', 'status');
-    statusLive.setAttribute('aria-live', 'polite');
+    const popoutBtn = doc.createElement('button');
+    popoutBtn.type = 'button';
+    popoutBtn.className = 'cvp-btn cvp-btn--primary';
+    popoutBtn.textContent = '⧉ Pop Out';
+    popoutBtn.setAttribute('aria-label', 'Pop out video into a clean tileable window');
+    popoutBtn.setAttribute('title', 'Pop out video');
+    popoutBtn.setAttribute('data-cvp-action', 'popout');
+    toolbar.appendChild(popoutBtn);
 
     shadow.appendChild(toolbar);
-    shadow.appendChild(statusLive);
 
-    let currentRate = speedLib ? speedLib.clampSpeed(initialRate) : 1.0;
     let idleTimer = null;
     let destroyed = false;
 
-    function announce(text) {
-      statusLive.textContent = text;
-    }
-
-    function updateSpeedUI(rate) {
-      currentRate = speedLib ? speedLib.clampSpeed(rate) : Number(rate) || 1;
-      let matchedPreset = false;
-      for (const [presetRate, btn] of presetButtons.entries()) {
-        const isActive = Math.abs(presetRate - currentRate) < 0.001;
-        btn.setAttribute('aria-pressed', String(isActive));
-        if (isActive) matchedPreset = true;
+    function clearIdleTimer() {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
       }
-
-      if (!matchedPreset) {
-        customBadge.textContent = speedLib ? speedLib.formatSpeed(currentRate) : `${currentRate}x`;
-        customBadge.hidden = false;
-      } else {
-        customBadge.hidden = true;
-      }
-
-      const minSpeed = speedLib ? speedLib.MIN_SPEED : 0.5;
-      const maxSpeed = speedLib ? speedLib.MAX_SPEED : 3.0;
-      stepDownBtn.setAttribute('aria-disabled', String(currentRate <= minSpeed + 0.001));
-      stepUpBtn.setAttribute('aria-disabled', String(currentRate >= maxSpeed - 0.001));
-    }
-
-    function updateCaptionsUI(available, enabled) {
-      const show = Boolean(available);
-      ccBtn.hidden = !show;
-      ccSep.style.display = show ? '' : 'none';
-      ccBtn.setAttribute('aria-pressed', String(Boolean(enabled)));
     }
 
     function setHidden(hidden) {
@@ -452,22 +223,59 @@
     function wake() {
       if (destroyed) return;
       toolbar.setAttribute('data-idle', 'false');
-      if (idleTimer !== null) {
-        clearTimeout(idleTimer);
-      }
+      clearIdleTimer();
+      if (draggable && draggable.isDragging()) return;
       idleTimer = setTimeout(() => {
-        if (!destroyed) {
+        if (!destroyed && (!draggable || !draggable.isDragging())) {
           toolbar.setAttribute('data-idle', 'true');
         }
       }, IDLE_HIDE_MS);
     }
 
-    function emitSpeed(nextRate) {
-      const clamped = speedLib ? speedLib.clampSpeed(nextRate) : nextRate;
-      updateSpeedUI(clamped);
-      announce(`Speed ${speedLib ? speedLib.formatSpeed(clamped) : clamped + 'x'}`);
-      if (typeof onSpeedChange === 'function') {
-        onSpeedChange(clamped);
+    function getContainerBounds() {
+      const rect = typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
+      const isRootContainer = container === doc.body || container === doc.documentElement;
+      if (!isRootContainer && rect) {
+        if (rect.width <= 0 || rect.height <= 0) {
+          return { width: 0, height: 0, left: 0, top: 0 };
+        }
+        return {
+          width: rect.width,
+          height: rect.height,
+          left: Number.isFinite(rect.left) ? rect.left : 0,
+          top: Number.isFinite(rect.top) ? rect.top : 0
+        };
+      }
+      const vw = win && Number.isFinite(win.innerWidth) ? win.innerWidth : rect && rect.width ? rect.width : 0;
+      const vh = win && Number.isFinite(win.innerHeight) ? win.innerHeight : rect && rect.height ? rect.height : 0;
+      return { width: vw, height: vh, left: 0, top: 0 };
+    }
+
+    const draggable = dragLib
+      ? dragLib.attachDraggable({
+          target: host,
+          handle: toolbar,
+          win,
+          getBounds: getContainerBounds,
+          onDragStart: () => {
+            clearIdleTimer();
+            toolbar.setAttribute('data-idle', 'false');
+          },
+          onDragEnd: (pos) => {
+            wake();
+            if (typeof onPositionChange === 'function') {
+              onPositionChange(pos);
+            }
+          }
+        })
+      : null;
+
+    function applySavedPosition(pos) {
+      if (!draggable || !pos || typeof pos !== 'object') return;
+      if (Number.isFinite(pos.relX) && Number.isFinite(pos.relY)) {
+        draggable.applyRelativePosition(pos.relX, pos.relY);
+      } else if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+        draggable.setPosition(pos.x, pos.y);
       }
     }
 
@@ -477,63 +285,22 @@
       if (typeof onPopout === 'function') onPopout();
     });
 
-    stepDownBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      wake();
-      if (stepDownBtn.getAttribute('aria-disabled') === 'true') return;
-      const next = speedLib ? speedLib.stepSpeed(currentRate, -speedLib.SPEED_STEP) : currentRate - 0.25;
-      emitSpeed(next);
-    });
-
-    stepUpBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      wake();
-      if (stepUpBtn.getAttribute('aria-disabled') === 'true') return;
-      const next = speedLib ? speedLib.stepSpeed(currentRate, speedLib.SPEED_STEP) : currentRate + 0.25;
-      emitSpeed(next);
-    });
-
-    for (const [presetRate, btn] of presetButtons.entries()) {
-      btn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        wake();
-        emitSpeed(presetRate);
-      });
-    }
-
-    ccBtn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      wake();
-      if (typeof onCaptionsToggle === 'function') {
-        const nextEnabled = onCaptionsToggle();
-        if (typeof nextEnabled === 'boolean') {
-          ccBtn.setAttribute('aria-pressed', String(nextEnabled));
-          announce(nextEnabled ? 'Captions on' : 'Captions off');
-        }
-      }
-    });
-
     const onContainerActivity = () => wake();
     container.addEventListener('mousemove', onContainerActivity, { passive: true });
     container.addEventListener('mouseenter', onContainerActivity, { passive: true });
     toolbar.addEventListener('focusin', onContainerActivity);
 
-    const teardownRoving = wireToolbarRovingTabindex(toolbar);
-
-    updateSpeedUI(currentRate);
-    updateCaptionsUI(hasCaptions, captionsEnabled);
-
     container.appendChild(host);
+    if (initialPosition) {
+      applySavedPosition(initialPosition);
+    }
     wake();
 
     function destroy() {
       if (destroyed) return;
       destroyed = true;
-      if (idleTimer !== null) {
-        clearTimeout(idleTimer);
-        idleTimer = null;
-      }
-      teardownRoving();
+      clearIdleTimer();
+      if (draggable) draggable.destroy();
       container.removeEventListener('mousemove', onContainerActivity);
       container.removeEventListener('mouseenter', onContainerActivity);
       toolbar.removeEventListener('focusin', onContainerActivity);
@@ -549,8 +316,8 @@
       host,
       shadow,
       toolbar,
-      updateSpeedUI,
-      updateCaptionsUI,
+      dragHandle,
+      setPosition: applySavedPosition,
       setHidden,
       wake,
       destroy
@@ -559,7 +326,6 @@
 
   return Object.freeze({
     OVERLAY_HOST_ATTR,
-    wireToolbarRovingTabindex,
     createFloatingPill
   });
 });

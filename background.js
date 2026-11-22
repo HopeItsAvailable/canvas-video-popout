@@ -5,7 +5,6 @@
     importScripts(
       'src/lib/constants.js',
       'src/lib/url.js',
-      'src/lib/speed.js',
       'src/lib/playlist.js',
       'src/lib/session.js',
       'src/lib/messaging.js'
@@ -18,7 +17,6 @@
       return {
         constants: require('./src/lib/constants.js'),
         url: require('./src/lib/url.js'),
-        speed: require('./src/lib/speed.js'),
         playlist: require('./src/lib/playlist.js'),
         session: require('./src/lib/session.js'),
         messaging: require('./src/lib/messaging.js')
@@ -29,7 +27,7 @@
 
   function createBackgroundController(chromeApi, injectedDeps) {
     const deps = resolveDeps(injectedDeps);
-    const { constants, speed, playlist, session, messaging } = deps;
+    const { constants, playlist, session, messaging } = deps;
     const { STORAGE_KEYS, MESSAGE_TYPES } = constants;
 
     function sessionArea() {
@@ -56,17 +54,6 @@
         [STORAGE_KEYS.SESSIONS]: sessions,
         [STORAGE_KEYS.WINDOW_MAP]: windowMap
       });
-    }
-
-    async function getPreferredRate() {
-      const data = await messaging.storageGet(localArea(), [STORAGE_KEYS.PLAYBACK_RATE]);
-      return speed.clampSpeed(data[STORAGE_KEYS.PLAYBACK_RATE]);
-    }
-
-    async function setPreferredRate(rate) {
-      const clamped = speed.clampSpeed(rate);
-      await messaging.storageSet(localArea(), { [STORAGE_KEYS.PLAYBACK_RATE]: clamped });
-      return clamped;
     }
 
     async function getWindowBounds() {
@@ -253,11 +240,6 @@
             : matchedIdx;
       }
 
-      const preferredRate =
-        message.playbackRate !== undefined
-          ? await setPreferredRate(message.playbackRate)
-          : await getPreferredRate();
-
       // Pause all videos in the source Canvas tab so audio never double-plays.
       if (sourceTabId !== null) {
         await messaging.sendTabMessage(
@@ -276,10 +258,7 @@
         playlist: sanitized,
         activeIndex,
         currentTime: message.currentTime || 0,
-        wasPlaying: Boolean(message.wasPlaying),
-        playbackRate: preferredRate,
-        hasCaptions: Boolean(message.hasCaptions),
-        captionsEnabled: Boolean(message.captionsEnabled)
+        wasPlaying: Boolean(message.wasPlaying)
       });
 
       const popoutUrl = chromeApi.runtime.getURL(
@@ -387,11 +366,6 @@
           changed = true;
         }
       }
-      const latestRate = await getPreferredRate();
-      if (record.playbackRate !== latestRate) {
-        record.playbackRate = latestRate;
-        changed = true;
-      }
       if (changed) {
         sessions[sessionId] = record;
         await writeSessions(sessions, windowMap);
@@ -426,65 +400,8 @@
       return { ok: true, session: record };
     }
 
-    async function handleBroadcastSpeedToTab(message, sender) {
-      const rate = await setPreferredRate(message.playbackRate);
-      const tabId =
-        Number.isInteger(message.tabId)
-          ? message.tabId
-          : sender && sender.tab && Number.isInteger(sender.tab.id)
-            ? sender.tab.id
-            : null;
-
-      if (tabId !== null) {
-        await messaging.sendTabMessage(
-          tabId,
-          { type: MESSAGE_TYPES.SET_SPEED, playbackRate: rate },
-          undefined,
-          chromeApi
-        );
-      }
-
-      if (message.sessionId) {
-        const { sessions, windowMap } = await readSessions();
-        const record = sessions[message.sessionId];
-        if (record) {
-          sessions[message.sessionId] = session.updateSessionPlayback(record, { playbackRate: rate });
-          await writeSessions(sessions, windowMap);
-          if (record.sourceTabId !== null && record.sourceTabId !== tabId) {
-            await messaging.sendTabMessage(
-              record.sourceTabId,
-              { type: MESSAGE_TYPES.SET_SPEED, playbackRate: rate },
-              undefined,
-              chromeApi
-            );
-          }
-        }
-      }
-
-      return { ok: true, playbackRate: rate };
-    }
-
-    async function handleToggleCaptions(message, sender) {
-      const tabId =
-        Number.isInteger(message.tabId)
-          ? message.tabId
-          : sender && sender.tab && Number.isInteger(sender.tab.id)
-            ? sender.tab.id
-            : null;
-      if (tabId === null) return { ok: false };
-
-      const result = await messaging.sendTabMessage(
-        tabId,
-        { type: MESSAGE_TYPES.TOGGLE_CAPTIONS, enabled: message.enabled },
-        undefined,
-        chromeApi
-      );
-      return result || { ok: false };
-    }
-
     async function handleGetFrameContext(sender) {
       const tabId = sender && sender.tab && Number.isInteger(sender.tab.id) ? sender.tab.id : null;
-      const preferredRate = await getPreferredRate();
 
       if (tabId !== null) {
         const popoutSession = await findSessionByPopoutTab(tabId);
@@ -498,7 +415,6 @@
             ok: true,
             isPopoutChild: isChildFrame,
             sessionId: popoutSession.sessionId,
-            playbackRate: preferredRate,
             initialTime,
             shouldAutoPlay,
             activeIndex: popoutSession.activeIndex
@@ -510,7 +426,6 @@
       return {
         ok: true,
         isPopoutChild: false,
-        playbackRate: preferredRate,
         tabNonce
       };
     }
@@ -527,28 +442,10 @@
       const updated = session.updateSessionPlayback(record, {
         currentTime: message.currentTime,
         wasPlaying: message.paused === undefined ? undefined : !message.paused,
-        hasCaptions: message.hasCaptions,
-        captionsEnabled: message.captionsEnabled,
         initialTimeConsumed: true
       });
       sessions[record.sessionId] = updated;
       await writeSessions(sessions, windowMap);
-
-      // Notify the popout top frame (frameId 0) of live caption/time metadata.
-      if (record.popoutTabId !== null) {
-        await messaging.sendTabMessage(
-          record.popoutTabId,
-          {
-            type: MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE,
-            sessionId: record.sessionId,
-            currentTime: updated.currentTime,
-            hasCaptions: updated.hasCaptions,
-            captionsEnabled: updated.captionsEnabled
-          },
-          { frameId: 0 },
-          chromeApi
-        );
-      }
 
       return { ok: true };
     }
@@ -586,15 +483,13 @@
 
       if (!record || record.sourceTabId === null) return;
       const activeItem = session.getActiveItem(record);
-      const preferredRate = await getPreferredRate();
 
       await messaging.sendTabMessage(
         record.sourceTabId,
         {
           type: MESSAGE_TYPES.RESTORE_FROM_POPOUT,
           activeSrc: activeItem ? activeItem.src : '',
-          currentTime: record.currentTime || 0,
-          playbackRate: preferredRate
+          currentTime: record.currentTime || 0
         },
         undefined,
         chromeApi
@@ -661,10 +556,6 @@
           return handleGetSession(message, sender);
         case MESSAGE_TYPES.UPDATE_SESSION:
           return handleUpdateSession(message);
-        case MESSAGE_TYPES.BROADCAST_SPEED_TO_TAB:
-          return handleBroadcastSpeedToTab(message, sender);
-        case MESSAGE_TYPES.TOGGLE_CAPTIONS:
-          return handleToggleCaptions(message, sender);
         case MESSAGE_TYPES.GET_FRAME_CONTEXT:
           return handleGetFrameContext(sender);
         case MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE:
@@ -727,8 +618,6 @@
       handleOpenPopout,
       handleGetSession,
       handleUpdateSession,
-      handleBroadcastSpeedToTab,
-      handleToggleCaptions,
       handleGetFrameContext,
       handlePopoutPlaybackUpdate,
       handleSubframeVideoReady,

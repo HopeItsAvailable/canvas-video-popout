@@ -30,48 +30,6 @@
     return false;
   }
 
-  function getCaptionTracks(video) {
-    if (!video || !video.textTracks) return [];
-    const list = [];
-    for (let i = 0; i < video.textTracks.length; i += 1) {
-      const track = video.textTracks[i];
-      if (!track) continue;
-      if (!track.kind || track.kind === 'captions' || track.kind === 'subtitles') {
-        list.push(track);
-      }
-    }
-    return list;
-  }
-
-  function getCaptionsState(video) {
-    const tracks = getCaptionTracks(video);
-    const hasDomTracks =
-      typeof video.querySelectorAll === 'function' &&
-      video.querySelectorAll('track[kind="captions"], track[kind="subtitles"], track:not([kind])').length > 0;
-    const hasCaptions = tracks.length > 0 || hasDomTracks;
-    const captionsEnabled = tracks.some((t) => t.mode === 'showing');
-    return { hasCaptions, captionsEnabled };
-  }
-
-  function toggleVideoCaptions(video, forceEnabled) {
-    const tracks = getCaptionTracks(video);
-    if (tracks.length === 0) {
-      return { hasCaptions: false, captionsEnabled: false };
-    }
-    const currentlyShowing = tracks.some((t) => t.mode === 'showing');
-    const nextEnabled = typeof forceEnabled === 'boolean' ? forceEnabled : !currentlyShowing;
-    if (nextEnabled) {
-      tracks.forEach((t, idx) => {
-        t.mode = idx === 0 ? 'showing' : 'disabled';
-      });
-    } else {
-      tracks.forEach((t) => {
-        t.mode = 'disabled';
-      });
-    }
-    return { hasCaptions: true, captionsEnabled: nextEnabled };
-  }
-
   function findVideosDeep(rootNode, found = []) {
     if (!rootNode || typeof rootNode.querySelectorAll !== 'function') return found;
     const direct = Array.from(rootNode.querySelectorAll('video'));
@@ -140,9 +98,20 @@
     return wrapper;
   }
 
+  function sanitizeSavedPosition(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (Number.isFinite(raw.relX) && Number.isFinite(raw.relY)) {
+      return {
+        relX: Math.min(1, Math.max(0, raw.relX)),
+        relY: Math.min(1, Math.max(0, raw.relY))
+      };
+    }
+    return null;
+  }
+
   function initContentScript(win, doc, chromeApi, injectedDeps) {
     const deps = resolveDeps(injectedDeps);
-    const { constants, url, speed, playlist, messaging, overlay } = deps;
+    const { constants, url, playlist, messaging, overlay } = deps;
     const { MESSAGE_TYPES, STORAGE_KEYS, POST_MESSAGE_CHANNEL } = constants;
 
     const isTopFrame = win === win.top;
@@ -150,37 +119,40 @@
     let frameContextResolved = false;
     let popoutSessionId = null;
     let tabNonce = '';
-    let preferredRate = constants.DEFAULT_SPEED;
+    let savedPillPosition = null;
     let pendingInitialTime = 0;
     let pendingAutoPlay = false;
     let initialTimeApplied = false;
     let lastProgressSentAt = 0;
 
-    const videoEntries = new Map(); // videoEl -> { speedCtrl, pill, container, cleanupFns }
+    const videoEntries = new Map(); // videoEl -> { pill, container, cleanupFns }
     const iframeEntries = new Map(); // iframeEl -> { wrapper, pill, src }
     const readySubframeUrls = new Set();
     const readySubframeSources = new Set();
     const pendingSubframeMessages = [];
     let scanScheduled = false;
 
-    function persistPreferredRate(rate) {
-      preferredRate = speed.clampSpeed(rate);
+    function persistPillPosition(pos) {
+      const cleaned = sanitizeSavedPosition(pos);
+      if (!cleaned) return;
+      savedPillPosition = cleaned;
       const area = messaging.getLocalStorage(chromeApi);
-      messaging.storageSet(area, { [STORAGE_KEYS.PLAYBACK_RATE]: preferredRate });
+      messaging.storageSet(area, { [STORAGE_KEYS.PILL_POSITION]: cleaned });
     }
 
-    function applyRateToAllVideos(rate, fromUser) {
-      preferredRate = speed.clampSpeed(rate);
+    function applyPositionToAllPills(pos) {
+      const cleaned = sanitizeSavedPosition(pos);
+      if (!cleaned) return;
+      savedPillPosition = cleaned;
       for (const entry of videoEntries.values()) {
-        if (fromUser) {
-          entry.speedCtrl.setUserSpeed(preferredRate);
-        } else {
-          entry.speedCtrl.syncExternalSpeed(preferredRate);
+        if (entry.pill && typeof entry.pill.setPosition === 'function') {
+          entry.pill.setPosition(cleaned);
         }
-        if (entry.pill) entry.pill.updateSpeedUI(preferredRate);
       }
       for (const entry of iframeEntries.values()) {
-        if (entry.pill) entry.pill.updateSpeedUI(preferredRate);
+        if (entry.pill && typeof entry.pill.setPosition === 'function') {
+          entry.pill.setPosition(cleaned);
+        }
       }
     }
 
@@ -193,15 +165,12 @@
       const now = Date.now();
       if (!force && now - lastProgressSentAt < 1200) return;
       lastProgressSentAt = now;
-      const cap = getCaptionsState(video);
       messaging.sendRuntimeMessage(
         {
           type: MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE,
           sessionId: popoutSessionId,
           currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-          paused: Boolean(video.paused),
-          hasCaptions: cap.hasCaptions,
-          captionsEnabled: cap.captionsEnabled
+          paused: Boolean(video.paused)
         },
         chromeApi
       );
@@ -239,9 +208,8 @@
       }
     }
 
-    function announceSubframeReady(video) {
+    function announceSubframeReady() {
       if (isTopFrame || isPopoutChild) return;
-      const cap = getCaptionsState(video);
       messaging.sendRuntimeMessage(
         {
           type: MESSAGE_TYPES.SUBFRAME_VIDEO_READY,
@@ -256,9 +224,7 @@
               channel: POST_MESSAGE_CHANNEL,
               nonce: tabNonce,
               type: 'SUBFRAME_READY',
-              href: win.location.href,
-              hasCaptions: cap.hasCaptions,
-              captionsEnabled: cap.captionsEnabled
+              href: win.location.href
             },
             '*'
           );
@@ -269,7 +235,6 @@
     }
 
     async function requestPopoutFromVideo(video) {
-      const cap = getCaptionsState(video);
       const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
       const wasPlaying = !video.paused && !video.ended;
 
@@ -293,10 +258,7 @@
           sourcePageTitle: doc.title,
           sourcePageUrl: win.location.href,
           currentTime,
-          wasPlaying,
-          playbackRate: preferredRate,
-          hasCaptions: cap.hasCaptions,
-          captionsEnabled: cap.captionsEnabled
+          wasPlaying
         },
         chromeApi
       );
@@ -317,8 +279,7 @@
           sourcePageTitle: doc.title,
           sourcePageUrl: win.location.href,
           currentTime: 0,
-          wasPlaying: false,
-          playbackRate: preferredRate
+          wasPlaying: false
         },
         chromeApi
       );
@@ -327,17 +288,6 @@
     function attachVideo(video) {
       if (videoEntries.has(video)) return;
 
-      const speedCtrl = speed.createSpeedController({
-        video,
-        initialRate: preferredRate,
-        onRatePersist: (rate) => persistPreferredRate(rate),
-        onRateApplied: (rate) => {
-          const entry = videoEntries.get(video);
-          if (entry && entry.pill) entry.pill.updateSpeedUI(rate);
-        }
-      });
-
-      const cap = getCaptionsState(video);
       let pill = null;
       let container = null;
 
@@ -347,18 +297,13 @@
           pill = overlay.createFloatingPill({
             container,
             doc,
-            initialRate: preferredRate,
-            hasCaptions: cap.hasCaptions,
-            captionsEnabled: cap.captionsEnabled,
+            win,
+            initialPosition: savedPillPosition,
             onPopout: () => {
               requestPopoutFromVideo(video);
             },
-            onSpeedChange: (rate) => {
-              applyRateToAllVideos(rate, true);
-            },
-            onCaptionsToggle: () => {
-              const res = toggleVideoCaptions(video);
-              return res.captionsEnabled;
+            onPositionChange: (pos) => {
+              persistPillPosition(pos);
             }
           });
         }
@@ -366,30 +311,11 @@
 
       const cleanupFns = [];
 
-      const syncCaptionsUI = () => {
-        const nextCap = getCaptionsState(video);
-        const entry = videoEntries.get(video);
-        if (entry && entry.pill) {
-          entry.pill.updateCaptionsUI(nextCap.hasCaptions, nextCap.captionsEnabled);
-        }
-        if (isPopoutChild) {
-          sendPopoutPlaybackUpdate(video, true);
-        }
-      };
-
-      if (video.textTracks && typeof video.textTracks.addEventListener === 'function') {
-        const trackEvents = ['addtrack', 'removetrack', 'change'];
-        for (const evt of trackEvents) {
-          video.textTracks.addEventListener(evt, syncCaptionsUI);
-          cleanupFns.push(() => video.textTracks.removeEventListener(evt, syncCaptionsUI));
-        }
-      }
-
       const onMeta = () => {
         if (isPopoutChild) {
           applyInitialTimeIfPending(video, true);
+          sendPopoutPlaybackUpdate(video, true);
         }
-        syncCaptionsUI();
       };
       const onTimeUpdate = () => sendPopoutPlaybackUpdate(video, false);
       const onStateEvent = () => sendPopoutPlaybackUpdate(video, true);
@@ -405,13 +331,13 @@
         video.removeEventListener('seeked', onStateEvent);
       });
 
-      videoEntries.set(video, { speedCtrl, pill, container, cleanupFns });
+      videoEntries.set(video, { pill, container, cleanupFns });
 
       if (isPopoutChild) {
         applyInitialTimeIfPending(video);
         sendPopoutPlaybackUpdate(video, true);
       } else {
-        announceSubframeReady(video);
+        announceSubframeReady();
       }
     }
 
@@ -429,18 +355,13 @@
       const pill = overlay.createFloatingPill({
         container: wrapper,
         doc,
-        initialRate: preferredRate,
-        hasCaptions: false,
-        captionsEnabled: false,
+        win,
+        initialPosition: savedPillPosition,
         onPopout: () => {
           requestPopoutFromIframe(iframe);
         },
-        onSpeedChange: (rate) => {
-          preferredRate = speed.clampSpeed(rate);
-          persistPreferredRate(preferredRate);
-          for (const entry of iframeEntries.values()) {
-            if (entry.pill) entry.pill.updateSpeedUI(preferredRate);
-          }
+        onPositionChange: (pos) => {
+          persistPillPosition(pos);
         }
       });
 
@@ -462,7 +383,6 @@
     function cleanupDetached() {
       for (const [video, entry] of videoEntries.entries()) {
         if (!isNodeConnected(video)) {
-          entry.speedCtrl.destroy();
           if (entry.pill) entry.pill.destroy();
           entry.cleanupFns.forEach((fn) => fn());
           videoEntries.delete(video);
@@ -587,29 +507,7 @@
           return { ok: true };
         }
 
-        case MESSAGE_TYPES.SET_SPEED: {
-          applyRateToAllVideos(message.playbackRate, false);
-          return { ok: true, playbackRate: preferredRate };
-        }
-
-        case MESSAGE_TYPES.TOGGLE_CAPTIONS: {
-          const firstVideo = videoEntries.keys().next().value;
-          if (!firstVideo) return undefined;
-          const res = toggleVideoCaptions(firstVideo, message.enabled);
-          const entry = videoEntries.get(firstVideo);
-          if (entry && entry.pill) {
-            entry.pill.updateCaptionsUI(res.hasCaptions, res.captionsEnabled);
-          }
-          if (isPopoutChild) {
-            sendPopoutPlaybackUpdate(firstVideo, true);
-          }
-          return { ok: true, ...res };
-        }
-
         case MESSAGE_TYPES.RESTORE_FROM_POPOUT: {
-          if (message.playbackRate !== undefined) {
-            applyRateToAllVideos(message.playbackRate, false);
-          }
           if (Number.isFinite(message.currentTime) && message.currentTime > 0) {
             let targetVideo = null;
             if (message.activeSrc) {
@@ -690,9 +588,9 @@
 
     function onStorageChanged(changes, areaName) {
       if (areaName !== 'local') return;
-      const rateChange = changes && changes[STORAGE_KEYS.PLAYBACK_RATE];
-      if (rateChange && rateChange.newValue !== undefined) {
-        applyRateToAllVideos(rateChange.newValue, false);
+      const posChange = changes && changes[STORAGE_KEYS.PILL_POSITION];
+      if (posChange && posChange.newValue !== undefined) {
+        applyPositionToAllPills(posChange.newValue);
       }
     }
 
@@ -723,10 +621,11 @@
 
     async function bootstrap() {
       const localData = await messaging.storageGet(messaging.getLocalStorage(chromeApi), [
-        STORAGE_KEYS.PLAYBACK_RATE
+        STORAGE_KEYS.PILL_POSITION
       ]);
-      if (localData[STORAGE_KEYS.PLAYBACK_RATE] !== undefined) {
-        preferredRate = speed.clampSpeed(localData[STORAGE_KEYS.PLAYBACK_RATE]);
+      const loadedPosition = sanitizeSavedPosition(localData[STORAGE_KEYS.PILL_POSITION]);
+      if (loadedPosition && !savedPillPosition) {
+        applyPositionToAllPills(loadedPosition);
       }
 
       const ctx = await messaging.sendRuntimeMessage(
@@ -734,7 +633,6 @@
         chromeApi
       );
       if (ctx && ctx.ok) {
-        preferredRate = speed.clampSpeed(ctx.playbackRate);
         if (ctx.isPopoutChild) {
           isPopoutChild = true;
           popoutSessionId = ctx.sessionId || null;
@@ -760,13 +658,12 @@
 
       frameContextResolved = true;
       scanDom();
-      applyRateToAllVideos(preferredRate, false);
       for (const video of videoEntries.keys()) {
         if (isPopoutChild) {
           applyInitialTimeIfPending(video);
           sendPopoutPlaybackUpdate(video, false);
         } else {
-          announceSubframeReady(video);
+          announceSubframeReady();
         }
       }
     }
@@ -782,7 +679,6 @@
         chromeApi.storage.onChanged.removeListener(onStorageChanged);
       }
       for (const entry of videoEntries.values()) {
-        entry.speedCtrl.destroy();
         if (entry.pill) entry.pill.destroy();
         entry.cleanupFns.forEach((fn) => fn());
       }
@@ -802,11 +698,9 @@
 
   if (typeof module === 'object' && module.exports) {
     module.exports = {
+      initContentScript,
       isHostedInExtensionPopout,
-      getCaptionTracks,
-      getCaptionsState,
-      toggleVideoCaptions,
-      initContentScript
+      findVideosDeep
     };
   } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     initContentScript(window, document, typeof chrome !== 'undefined' ? chrome : null);

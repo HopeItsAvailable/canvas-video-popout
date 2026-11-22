@@ -8,16 +8,28 @@ class MockEventTarget {
   addEventListener(type, fn, opts) {
     if (!this._listeners.has(type)) this._listeners.set(type, []);
     const once = Boolean(opts && typeof opts === 'object' ? opts.once : false);
-    this._listeners.get(type).push({ fn, once });
+    const capture = Boolean(opts === true || (opts && typeof opts === 'object' && opts.capture));
+    this._listeners.get(type).push({ fn, once, capture });
   }
 
-  removeEventListener(type, fn) {
+  removeEventListener(type, fn, opts) {
     const list = this._listeners.get(type);
     if (!list) return;
+    const capture = Boolean(opts === true || (opts && typeof opts === 'object' && opts.capture));
     this._listeners.set(
       type,
-      list.filter((item) => item.fn !== fn)
+      list.filter((item) => !(item.fn === fn && item.capture === capture))
     );
+  }
+
+  _invokeListeners(evt, captureOnly) {
+    const list = (this._listeners.get(evt.type) || []).slice();
+    for (const entry of list) {
+      if (captureOnly === true && !entry.capture) continue;
+      if (captureOnly === false && entry.capture) continue;
+      if (entry.once) this.removeEventListener(evt.type, entry.fn, { capture: entry.capture });
+      entry.fn.call(this, evt);
+    }
   }
 
   dispatchEvent(event) {
@@ -31,18 +43,45 @@ class MockEventTarget {
       evt._stopped = true;
     };
 
-    const list = (this._listeners.get(evt.type) || []).slice();
-    for (const entry of list) {
-      if (entry.once) this.removeEventListener(evt.type, entry.fn);
-      entry.fn.call(this, evt);
+    const bubbleTypes = new Set([
+      'keydown',
+      'focusin',
+      'focusout',
+      'pointerdown',
+      'pointermove',
+      'pointerup',
+      'pointercancel',
+      'click'
+    ]);
+
+    if (bubbleTypes.has(evt.type)) {
+      const ancestors = [];
+      let cur = this.parentElement || (this.parentNode && this.parentNode.host) || null;
+      while (cur) {
+        ancestors.unshift(cur);
+        cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+      }
+      if (this.ownerDocument && this.ownerDocument.defaultView) {
+        ancestors.unshift(this.ownerDocument.defaultView);
+      }
+      for (const anc of ancestors) {
+        if (evt._stopped) break;
+        anc._invokeListeners(evt, true);
+      }
+      if (!evt._stopped) {
+        this._invokeListeners(evt, true);
+        if (!evt._stopped) {
+          this._invokeListeners(evt, false);
+        }
+      }
+      for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+        if (evt._stopped) break;
+        ancestors[i]._invokeListeners(evt, false);
+      }
+      return !evt.defaultPrevented;
     }
 
-    // Bubble simple UI events up parentElement/host for toolbar delegation
-    if (!evt._stopped && (evt.type === 'keydown' || evt.type === 'focusin' || evt.type === 'focusout')) {
-      if (this.parentElement) {
-        this.parentElement.dispatchEvent(evt);
-      }
-    }
+    this._invokeListeners(evt, null);
     return !evt.defaultPrevented;
   }
 }
@@ -220,6 +259,8 @@ class MockElement extends MockEventTarget {
     this.shadowRoot = null;
     this.focused = false;
     this._rect = { width: 640, height: 360, top: 0, left: 0, right: 640, bottom: 360 };
+    this._capturedPointers = new Set();
+    this._captureCalls = [];
 
     if (this.tagName === 'VIDEO') {
       this._playbackRate = 1;
@@ -400,6 +441,29 @@ class MockElement extends MockEventTarget {
     return this._rect;
   }
 
+  setPointerCapture(pointerId) {
+    this._capturedPointers.add(pointerId);
+    this._captureCalls.push({ action: 'set', pointerId });
+  }
+
+  releasePointerCapture(pointerId) {
+    this._capturedPointers.delete(pointerId);
+    this._captureCalls.push({ action: 'release', pointerId });
+  }
+
+  hasPointerCapture(pointerId) {
+    return this._capturedPointers.has(pointerId);
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.tagName) {
+      if (matchesSelector(cur, selector, cur.parentElement)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   focus() {
     this.focused = true;
     if (this.ownerDocument) {
@@ -493,8 +557,11 @@ function createMockWindow(url = 'https://canvas.asu.edu/courses/261700/pages/lec
   const doc = new MockDocument(url);
   const win = new MockEventTarget();
   win.document = doc;
+  doc.defaultView = win;
   win.location = doc.location;
   win.top = win;
+  win.innerWidth = 960;
+  win.innerHeight = 600;
   win.requestAnimationFrame = (cb) => {
     cb();
     return 1;
