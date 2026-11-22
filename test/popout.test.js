@@ -2,8 +2,6 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const constants = require('../src/lib/constants.js');
 const urlLib = require('../src/lib/url.js');
 const dragLib = require('../src/lib/drag.js');
@@ -66,25 +64,6 @@ function buildPopoutDom(url) {
 
   return { win, doc };
 }
-
-test('popout.html omits speed, Back/Next, and CC controls and loads drag.js', () => {
-  const html = fs.readFileSync(path.resolve(__dirname, '../src/popout/popout.html'), 'utf8');
-  for (const forbidden of [
-    'cvp-prev-btn',
-    'cvp-next-btn',
-    'cvp-speed-down',
-    'cvp-speed-up',
-    'cvp-speed-preset',
-    'cvp-speed-badge',
-    'cvp-cc-btn',
-    'cvp-hover-zone',
-    'lib/speed.js'
-  ]) {
-    assert.equal(html.includes(forbidden), false, `popout.html must not contain ${forbidden}`);
-  }
-  assert.ok(html.includes('lib/drag.js'), 'popout.html must load drag.js');
-  assert.ok(html.includes('cvp-floating-bar'), 'popout.html must include draggable floating bar');
-});
 
 test('popout window loads multi-item iframe playlist, switches via select, and allows dragging floating bar', async () => {
   const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=sess-1');

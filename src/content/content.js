@@ -623,7 +623,10 @@
       const localData = await messaging.storageGet(messaging.getLocalStorage(chromeApi), [
         STORAGE_KEYS.PILL_POSITION
       ]);
-      savedPillPosition = sanitizeSavedPosition(localData[STORAGE_KEYS.PILL_POSITION]);
+      const loadedPosition = sanitizeSavedPosition(localData[STORAGE_KEYS.PILL_POSITION]);
+      if (loadedPosition && !savedPillPosition) {
+        applyPositionToAllPills(loadedPosition);
+      }
 
       const ctx = await messaging.sendRuntimeMessage(
         { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },

@@ -329,3 +329,44 @@ test('early SUBFRAME_READY and HIDE_IFRAME_PILL arriving before top-frame bootst
 
   ctrl.destroy();
 });
+
+test('saved pill position loaded during bootstrap applies to pills attached before storage resolves', async () => {
+  const { win, doc } = createMockWindow('https://canvas.asu.edu/courses/261700/pages/lecture');
+  const chromeApi = createMockChrome();
+
+  let resolveStorage;
+  chromeApi.storage.local.get = () =>
+    new Promise((resolve) => {
+      resolveStorage = resolve;
+    });
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
+      return { ok: true, isPopoutChild: false, tabNonce: 'nonce-pos' };
+    }
+    return { ok: true };
+  };
+
+  const container = doc.createElement('div');
+  container._rect = { width: 640, height: 360, left: 0, top: 0, right: 640, bottom: 360 };
+  const video = doc.createElement('video');
+  video.setAttribute('src', 'https://cdn.instructuremedia.com/lecture.mp4');
+  container.appendChild(video);
+  doc.body.appendChild(container);
+
+  const ctrl = initContentScript(win, doc, chromeApi, deps);
+  ctrl.scanDom();
+
+  const host = container.querySelector(`[${overlayLib.OVERLAY_HOST_ATTR}]`);
+  assert.ok(host, 'pill should be attached by early scan');
+  host._rect = { width: 110, height: 32, left: 520, top: 10, right: 630, bottom: 42 };
+  assert.equal(host.style.left, undefined);
+
+  resolveStorage({ [constants.STORAGE_KEYS.PILL_POSITION]: { relX: 0, relY: 1 } });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(host.style.left, '8px');
+  assert.equal(host.style.top, '320px');
+
+  ctrl.destroy();
+});

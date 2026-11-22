@@ -235,7 +235,10 @@
     function getContainerBounds() {
       const rect = typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
       const isRootContainer = container === doc.body || container === doc.documentElement;
-      if (!isRootContainer && rect && rect.width > 0 && rect.height > 0) {
+      if (!isRootContainer && rect) {
+        if (rect.width <= 0 || rect.height <= 0) {
+          return { width: 0, height: 0, left: 0, top: 0 };
+        }
         return {
           width: rect.width,
           height: rect.height,

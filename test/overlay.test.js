@@ -79,3 +79,22 @@ test('createFloatingPill applies saved initialPosition on mount', () => {
 
   pill.destroy();
 });
+
+test('createFloatingPill skips saved relative positioning when non-root container has zero dimensions', () => {
+  const { win, doc } = createMockWindow();
+  const hiddenBox = doc.createElement('div');
+  hiddenBox._rect = { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 };
+  doc.body.appendChild(hiddenBox);
+
+  const pill = overlay.createFloatingPill({
+    container: hiddenBox,
+    doc,
+    win,
+    initialPosition: { relX: 0.75, relY: 0.5 }
+  });
+
+  assert.equal(pill.host.style.left, undefined);
+  assert.equal(pill.host.style.top, undefined);
+
+  pill.destroy();
+});

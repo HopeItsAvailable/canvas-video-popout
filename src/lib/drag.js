@@ -164,17 +164,70 @@
       }
     }
 
-    function detachWindowTrackers() {
-      if (!win || typeof win.removeEventListener !== 'function') return;
-      win.removeEventListener('pointermove', onPointerMove);
-      win.removeEventListener('pointerup', onPointerUp);
-      win.removeEventListener('pointercancel', onPointerUp);
+    const trackerTarget = win && typeof win.addEventListener === 'function' ? win : handle;
+
+    function detachTrackers() {
+      if (!trackerTarget || typeof trackerTarget.removeEventListener !== 'function') return;
+      trackerTarget.removeEventListener('pointermove', onPointerMove);
+      trackerTarget.removeEventListener('pointerup', onPointerUp);
+      trackerTarget.removeEventListener('pointercancel', onPointerCancel);
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('blur', onWindowBlur);
+      }
+    }
+
+    function finishTracking(pointerId, suppressClick) {
+      tracking = false;
+      detachTrackers();
+
+      if (dragging) {
+        dragging = false;
+        if (
+          typeof handle.releasePointerCapture === 'function' &&
+          pointerId !== undefined &&
+          pointerId !== null &&
+          (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pointerId))
+        ) {
+          try {
+            handle.releasePointerCapture(pointerId);
+          } catch {
+            // Ignore pointer capture release errors.
+          }
+        }
+        target.removeAttribute('data-dragging');
+        if (handle !== target) {
+          handle.removeAttribute('data-dragging');
+        }
+
+        if (suppressClick) {
+          suppressNextClick = true;
+          clearSuppressTimer();
+          suppressTimer = setTimeout(() => {
+            suppressNextClick = false;
+            suppressTimer = null;
+          }, 120);
+        }
+
+        if (typeof onDragEnd === 'function' && currentPos) {
+          const info = computeBounds();
+          const rel = toRelative(currentPos, info);
+          onDragEnd({ x: currentPos.x, y: currentPos.y, relX: rel.relX, relY: rel.relY });
+        }
+      }
+
+      activePointerId = null;
     }
 
     function onPointerDown(event) {
       if (destroyed) return;
       if (event.button !== undefined && event.button !== 0) return;
       if (matchesIgnore(event.target, ignoreSelector)) return;
+
+      const pid = event.pointerId !== undefined ? event.pointerId : 1;
+      if (tracking) {
+        if (pid !== activePointerId) return;
+        finishTracking(activePointerId, false);
+      }
 
       const info = computeBounds();
       const styleLeft = target.style ? parsePx(target.style.left) : null;
@@ -195,14 +248,17 @@
 
       startClientX = Number(event.clientX) || 0;
       startClientY = Number(event.clientY) || 0;
-      activePointerId = event.pointerId !== undefined ? event.pointerId : 1;
+      activePointerId = pid;
       tracking = true;
       dragging = false;
 
+      if (trackerTarget && typeof trackerTarget.addEventListener === 'function') {
+        trackerTarget.addEventListener('pointermove', onPointerMove);
+        trackerTarget.addEventListener('pointerup', onPointerUp);
+        trackerTarget.addEventListener('pointercancel', onPointerCancel);
+      }
       if (win && typeof win.addEventListener === 'function') {
-        win.addEventListener('pointermove', onPointerMove);
-        win.addEventListener('pointerup', onPointerUp);
-        win.addEventListener('pointercancel', onPointerUp);
+        win.addEventListener('blur', onWindowBlur);
       }
     }
 
@@ -210,6 +266,10 @@
       if (destroyed || !tracking) return;
       const pid = event.pointerId !== undefined ? event.pointerId : 1;
       if (pid !== activePointerId) return;
+      if (event.buttons === 0) {
+        finishTracking(event.pointerId, false);
+        return;
+      }
 
       const clientX = Number(event.clientX) || 0;
       const clientY = Number(event.clientY) || 0;
@@ -250,43 +310,19 @@
       if (destroyed || !tracking) return;
       const pid = event.pointerId !== undefined ? event.pointerId : 1;
       if (pid !== activePointerId) return;
+      finishTracking(event.pointerId, true);
+    }
 
-      tracking = false;
-      detachWindowTrackers();
+    function onPointerCancel(event) {
+      if (destroyed || !tracking) return;
+      const pid = event.pointerId !== undefined ? event.pointerId : 1;
+      if (pid !== activePointerId) return;
+      finishTracking(event.pointerId, false);
+    }
 
-      if (dragging) {
-        dragging = false;
-        if (
-          typeof handle.releasePointerCapture === 'function' &&
-          event.pointerId !== undefined &&
-          (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(event.pointerId))
-        ) {
-          try {
-            handle.releasePointerCapture(event.pointerId);
-          } catch {
-            // Ignore pointer capture release errors.
-          }
-        }
-        target.removeAttribute('data-dragging');
-        if (handle !== target) {
-          handle.removeAttribute('data-dragging');
-        }
-
-        suppressNextClick = true;
-        clearSuppressTimer();
-        suppressTimer = setTimeout(() => {
-          suppressNextClick = false;
-          suppressTimer = null;
-        }, 120);
-
-        if (typeof onDragEnd === 'function' && currentPos) {
-          const info = computeBounds();
-          const rel = toRelative(currentPos, info);
-          onDragEnd({ x: currentPos.x, y: currentPos.y, relX: rel.relX, relY: rel.relY });
-        }
-      }
-
-      activePointerId = null;
+    function onWindowBlur() {
+      if (destroyed || !tracking) return;
+      finishTracking(activePointerId, false);
     }
 
     function onClickCapture(event) {
@@ -298,9 +334,6 @@
     }
 
     handle.addEventListener('pointerdown', onPointerDown);
-    handle.addEventListener('pointermove', onPointerMove);
-    handle.addEventListener('pointerup', onPointerUp);
-    handle.addEventListener('pointercancel', onPointerUp);
     handle.addEventListener('click', onClickCapture, true);
 
     const onResize = () => reclamp();
@@ -313,12 +346,10 @@
       destroyed = true;
       tracking = false;
       dragging = false;
+      activePointerId = null;
       clearSuppressTimer();
-      detachWindowTrackers();
+      detachTrackers();
       handle.removeEventListener('pointerdown', onPointerDown);
-      handle.removeEventListener('pointermove', onPointerMove);
-      handle.removeEventListener('pointerup', onPointerUp);
-      handle.removeEventListener('pointercancel', onPointerUp);
       handle.removeEventListener('click', onClickCapture, true);
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onResize);

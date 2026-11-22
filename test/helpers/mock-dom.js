@@ -56,10 +56,13 @@ class MockEventTarget {
 
     if (bubbleTypes.has(evt.type)) {
       const ancestors = [];
-      let cur = this.parentElement;
+      let cur = this.parentElement || (this.parentNode && this.parentNode.host) || null;
       while (cur) {
         ancestors.unshift(cur);
-        cur = cur.parentElement;
+        cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+      }
+      if (this.ownerDocument && this.ownerDocument.defaultView) {
+        ancestors.unshift(this.ownerDocument.defaultView);
       }
       for (const anc of ancestors) {
         if (evt._stopped) break;

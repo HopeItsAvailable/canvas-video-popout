@@ -154,3 +154,59 @@ test('attachDraggable ignores pointerdown on select elements and reclamps on win
 
   ctrl.destroy();
 });
+
+test('attachDraggable cancels tracking when pointermove arrives with buttons === 0 or window blurs, and dispatches move once', () => {
+  const { win, doc } = createMockWindow();
+  const host = doc.createElement('div');
+  host._rect = { width: 120, height: 34, left: 500, top: 10, right: 620, bottom: 44 };
+  const toolbar = doc.createElement('div');
+  const handle = doc.createElement('span');
+  toolbar.appendChild(handle);
+  host.appendChild(toolbar);
+  doc.body.appendChild(host);
+
+  let dragStarts = 0;
+  let dragMoves = 0;
+  let dragEnds = 0;
+
+  const ctrl = drag.attachDraggable({
+    target: host,
+    handle: toolbar,
+    win,
+    getBounds: () => ({ width: 640, height: 360, left: 0, top: 0 }),
+    onDragStart: () => {
+      dragStarts += 1;
+    },
+    onDragMove: () => {
+      dragMoves += 1;
+    },
+    onDragEnd: () => {
+      dragEnds += 1;
+    }
+  });
+
+  handle.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, buttons: 1, clientX: 520, clientY: 20 });
+  handle.dispatchEvent({ type: 'pointermove', pointerId: 1, buttons: 0, clientX: 300, clientY: 180 });
+  assert.equal(ctrl.isDragging(), false);
+  assert.equal(dragStarts, 0);
+  assert.equal(dragMoves, 0);
+  assert.equal(host.style.left, undefined);
+
+  handle.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, buttons: 1, clientX: 520, clientY: 20 });
+  handle.dispatchEvent({ type: 'pointermove', pointerId: 1, buttons: 1, clientX: 420, clientY: 120 });
+  assert.equal(ctrl.isDragging(), true);
+  assert.equal(dragStarts, 1);
+  assert.equal(dragMoves, 1);
+  assert.equal(toolbar.hasPointerCapture(1), true);
+
+  win.dispatchEvent({ type: 'blur' });
+  assert.equal(ctrl.isDragging(), false);
+  assert.equal(host.getAttribute('data-dragging'), null);
+  assert.equal(toolbar.hasPointerCapture(1), false);
+  assert.equal(dragEnds, 1);
+
+  handle.dispatchEvent({ type: 'pointermove', pointerId: 1, buttons: 1, clientX: 200, clientY: 200 });
+  assert.equal(dragMoves, 1);
+
+  ctrl.destroy();
+});
