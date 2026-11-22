@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const constants = require('../src/lib/constants.js');
 const urlLib = require('../src/lib/url.js');
-const speedLib = require('../src/lib/speed.js');
 const playlistLib = require('../src/lib/playlist.js');
 const messagingLib = require('../src/lib/messaging.js');
 const overlayLib = require('../src/content/overlay.js');
@@ -15,79 +14,72 @@ const { createMockChrome } = require('./helpers/mock-chrome.js');
 const deps = {
   constants,
   url: urlLib,
-  speed: speedLib,
   playlist: playlistLib,
   messaging: messagingLib,
   overlay: overlayLib
 };
 
-test('content script attaches floating pill to video, persists speed, toggles captions, pauses, and restores state', async () => {
+test('content script attaches draggable floating pill, persists dragged position, pauses, and restores timestamp', async () => {
   const { win, doc } = createMockWindow('https://canvas.asu.edu/courses/261700/pages/lecture');
   const chromeApi = createMockChrome();
-
-  await chromeApi.storage.local.set({ [constants.STORAGE_KEYS.PLAYBACK_RATE]: 1.5 });
 
   const sent = [];
   chromeApi.runtime.sendMessage = async (msg) => {
     sent.push(msg);
     if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
-      return { ok: true, isPopoutChild: false, playbackRate: 1.5, tabNonce: 'nonce-123' };
+      return { ok: true, isPopoutChild: false, tabNonce: 'nonce-123' };
     }
     return { ok: true };
   };
 
   const container = doc.createElement('div');
+  container._rect = { width: 640, height: 360, left: 0, top: 0, right: 640, bottom: 360 };
   const video = doc.createElement('video');
   video.setAttribute('src', 'https://cdn.instructuremedia.com/lecture.mp4');
   video.currentTime = 32;
-  const track = { kind: 'captions', label: 'English', mode: 'disabled' };
-  video.textTracks.addTrack(track);
   container.appendChild(video);
   doc.body.appendChild(container);
 
   const ctrl = initContentScript(win, doc, chromeApi, deps);
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(video.playbackRate, 1.5, 'should enforce stored 1.5x speed');
   const host = container.querySelector(`[${overlayLib.OVERLAY_HOST_ATTR}]`);
   assert.ok(host && host.shadowRoot, 'floating pill Shadow DOM should be attached');
+  assert.equal(host.shadowRoot.querySelector('button[data-cvp-speed]'), null, 'speed controls must be removed');
+  assert.equal(host.shadowRoot.querySelector('button[data-cvp-action="captions"]'), null, 'CC toggle must be removed');
 
-  // Toggle captions via pill
-  const ccBtn = host.shadowRoot.querySelector('button[data-cvp-action="captions"]');
-  assert.equal(ccBtn.hidden, false);
-  ccBtn.click();
-  assert.equal(track.mode, 'showing');
-  assert.equal(ccBtn.getAttribute('aria-pressed'), 'true');
-
-  // Change speed via pill -> persists to storage
-  host.shadowRoot.querySelector('button[data-cvp-speed="1.75"]').click();
+  // Dragging the pill persists relative position to chrome.storage.local
+  host._rect = { width: 110, height: 32, left: 520, top: 10, right: 630, bottom: 42 };
+  const handle = host.shadowRoot.querySelector('[data-cvp-drag-handle="true"]');
+  handle.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, clientX: 525, clientY: 20 });
+  handle.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 125, clientY: 220 });
+  handle.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 125, clientY: 220 });
   await new Promise((r) => setImmediate(r));
-  assert.equal(video.playbackRate, 1.75);
-  const stored = await chromeApi.storage.local.get(constants.STORAGE_KEYS.PLAYBACK_RATE);
-  assert.equal(stored[constants.STORAGE_KEYS.PLAYBACK_RATE], 1.75);
+
+  const stored = await chromeApi.storage.local.get(constants.STORAGE_KEYS.PILL_POSITION);
+  assert.ok(stored[constants.STORAGE_KEYS.PILL_POSITION], 'dragged pill position should be persisted');
+  assert.ok(stored[constants.STORAGE_KEYS.PILL_POSITION].relX >= 0 && stored[constants.STORAGE_KEYS.PILL_POSITION].relX <= 1);
 
   // PAUSE_ALL pauses video
   video.paused = false;
   ctrl.handleRuntimeMessage({ type: constants.MESSAGE_TYPES.PAUSE_ALL });
   assert.equal(video.paused, true);
 
-  // RESTORE_FROM_POPOUT syncs timestamp and speed for native video src
+  // RESTORE_FROM_POPOUT syncs timestamp for native video src
   ctrl.handleRuntimeMessage({
     type: constants.MESSAGE_TYPES.RESTORE_FROM_POPOUT,
     activeSrc: 'https://cdn.instructuremedia.com/lecture.mp4',
-    currentTime: 180.5,
-    playbackRate: 2.0
+    currentTime: 180.5
   });
   assert.equal(video.currentTime, 180.5);
-  assert.equal(video.playbackRate, 2.0);
 
-  // Clicking Pop Out sends OPEN_POPOUT with timestamp and rate
+  // Wait for post-drag click suppression window to expire, then click Pop Out
+  await new Promise((r) => setTimeout(r, 140));
   host.shadowRoot.querySelector('button[data-cvp-action="popout"]').click();
   await new Promise((r) => setImmediate(r));
   const openMsg = sent.find((m) => m.type === constants.MESSAGE_TYPES.OPEN_POPOUT);
   assert.ok(openMsg);
   assert.equal(openMsg.currentTime, 180.5);
-  assert.equal(openMsg.playbackRate, 2.0);
 
   ctrl.destroy();
 });
@@ -103,7 +95,6 @@ test('content script inside pop-out child iframe suppresses duplicate pill and s
         ok: true,
         isPopoutChild: true,
         sessionId: 'sess-9',
-        playbackRate: 1.75,
         initialTime: 94.2,
         shouldAutoPlay: true
       };
@@ -122,7 +113,6 @@ test('content script inside pop-out child iframe suppresses duplicate pill and s
   await new Promise((r) => setImmediate(r));
 
   assert.equal(wrap.querySelector(`[${overlayLib.OVERLAY_HOST_ATTR}]`), null, 'must not inject duplicate pill inside pop-out');
-  assert.equal(video.playbackRate, 1.75);
   assert.equal(video.currentTime, 94.2);
 
   ctrl.destroy();
@@ -149,7 +139,7 @@ test('hidden video inside an inactive tab keeps floating pill in its wrapper ins
   const chromeApi = createMockChrome();
   chromeApi.runtime.sendMessage = async (msg) => {
     if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
-      return { ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-hidden' };
+      return { ok: true, isPopoutChild: false, tabNonce: 'nonce-hidden' };
     }
     return { ok: true };
   };
@@ -190,7 +180,7 @@ test('nested child iframe SUBFRAME_READY hides outer LTI iframe fallback pill vi
   const chromeApi = createMockChrome();
   chromeApi.runtime.sendMessage = async (msg) => {
     if (msg.type === constants.MESSAGE_TYPES.GET_FRAME_CONTEXT) {
-      return { ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-nested' };
+      return { ok: true, isPopoutChild: false, tabNonce: 'nonce-nested' };
     }
     return { ok: true };
   };
@@ -241,7 +231,6 @@ test('pop-out child iframe defers POPOUT_PLAYBACK_UPDATE until loadedmetadata ap
         ok: true,
         isPopoutChild: true,
         sessionId: 'sess-buffered',
-        playbackRate: 1.5,
         initialTime: 94.2,
         shouldAutoPlay: true
       };
@@ -329,7 +318,7 @@ test('early SUBFRAME_READY and HIDE_IFRAME_PILL arriving before top-frame bootst
   });
 
   // Now top-frame bootstrap resolves and scans DOM
-  resolveContext({ ok: true, isPopoutChild: false, playbackRate: 1.0, tabNonce: 'nonce-early' });
+  resolveContext({ ok: true, isPopoutChild: false, tabNonce: 'nonce-early' });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
 

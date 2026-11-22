@@ -1,7 +1,7 @@
 {
   "name": "canvas-video-popout",
   "version": "1.0.0",
-  "description": "Manifest V3 Chrome/Brave extension for popping out Canvas lecture videos with in-video quizzes, subtitles, persistent playback speed, and playlist navigation.",
+  "description": "Manifest V3 Chrome/Brave extension for popping out Canvas lecture videos into a clean, tileable window with a draggable overlay.",
   "private": true,
   "engines": {
     "node": ">=22.0.0"

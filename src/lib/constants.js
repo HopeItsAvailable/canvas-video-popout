@@ -9,20 +9,14 @@
 })(typeof globalThis !== 'undefined' ? globalThis : self, function () {
   'use strict';
 
-  const SPEED_PRESETS = Object.freeze([1, 1.25, 1.5, 1.75, 2]);
-  const MIN_SPEED = 0.5;
-  const MAX_SPEED = 3.0;
-  const SPEED_STEP = 0.25;
-  const DEFAULT_SPEED = 1.0;
-
   const DEFAULT_POPOUT_WIDTH = 960;
   const DEFAULT_POPOUT_HEIGHT = 600;
   const MIN_POPOUT_WIDTH = 420;
   const MIN_POPOUT_HEIGHT = 280;
 
   const STORAGE_KEYS = Object.freeze({
-    PLAYBACK_RATE: 'cvp_playback_rate',
     WINDOW_BOUNDS: 'cvp_window_bounds',
+    PILL_POSITION: 'cvp_pill_position',
     SESSIONS: 'cvp_sessions',
     WINDOW_MAP: 'cvp_window_map',
     TAB_NONCES: 'cvp_tab_nonces'
@@ -35,9 +29,6 @@
     EXTRACT_PLAYLIST: 'CVP_EXTRACT_PLAYLIST',
     PAUSE_ALL: 'CVP_PAUSE_ALL',
     RESTORE_FROM_POPOUT: 'CVP_RESTORE_FROM_POPOUT',
-    SET_SPEED: 'CVP_SET_SPEED',
-    BROADCAST_SPEED_TO_TAB: 'CVP_BROADCAST_SPEED_TO_TAB',
-    TOGGLE_CAPTIONS: 'CVP_TOGGLE_CAPTIONS',
     POPOUT_PLAYBACK_UPDATE: 'CVP_POPOUT_PLAYBACK_UPDATE',
     GET_FRAME_CONTEXT: 'CVP_GET_FRAME_CONTEXT',
     SUBFRAME_VIDEO_READY: 'CVP_SUBFRAME_VIDEO_READY',
@@ -48,11 +39,6 @@
   const POST_MESSAGE_CHANNEL = 'cvp-frame-sync-v1';
 
   return Object.freeze({
-    SPEED_PRESETS,
-    MIN_SPEED,
-    MAX_SPEED,
-    SPEED_STEP,
-    DEFAULT_SPEED,
     DEFAULT_POPOUT_WIDTH,
     DEFAULT_POPOUT_HEIGHT,
     MIN_POPOUT_WIDTH,

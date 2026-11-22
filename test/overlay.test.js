@@ -5,71 +5,77 @@ const assert = require('node:assert/strict');
 const overlay = require('../src/content/overlay.js');
 const { createMockWindow } = require('./helpers/mock-dom.js');
 
-test('createFloatingPill renders Shadow DOM toolbar with pop-out, speed presets, steppers, and CC toggle', () => {
-  const { doc } = createMockWindow();
+test('createFloatingPill renders compact Shadow DOM pill with drag handle and Pop Out button only', () => {
+  const { win, doc } = createMockWindow();
   const playerBox = doc.createElement('div');
+  playerBox._rect = { width: 640, height: 360, left: 0, top: 0, right: 640, bottom: 360 };
   doc.body.appendChild(playerBox);
 
   let popoutClicks = 0;
-  const speedChanges = [];
-  let captionsOn = false;
+  let savedPos = null;
 
   const pill = overlay.createFloatingPill({
     container: playerBox,
     doc,
-    initialRate: 1.25,
-    hasCaptions: true,
-    captionsEnabled: false,
+    win,
     onPopout: () => {
       popoutClicks += 1;
     },
-    onSpeedChange: (rate) => {
-      speedChanges.push(rate);
-    },
-    onCaptionsToggle: () => {
-      captionsOn = !captionsOn;
-      return captionsOn;
+    onPositionChange: (pos) => {
+      savedPos = pos;
     }
   });
 
   assert.ok(pill.host.shadowRoot, 'floating pill must render inside Shadow DOM');
   assert.equal(pill.toolbar.getAttribute('role'), 'toolbar');
-  assert.equal(pill.toolbar.getAttribute('focusgroup'), 'toolbar wrap');
+  assert.ok(pill.shadow.querySelector('[data-cvp-drag-handle="true"]'), 'drag handle should be rendered');
 
-  const btn125 = pill.shadow.querySelector('button[data-cvp-speed="1.25"]');
-  assert.equal(btn125.getAttribute('aria-pressed'), 'true');
+  // Verify speed controls and CC toggle are completely absent
+  assert.equal(pill.shadow.querySelector('button[data-cvp-speed]'), null);
+  assert.equal(pill.shadow.querySelector('button[data-cvp-action="speed-up"]'), null);
+  assert.equal(pill.shadow.querySelector('button[data-cvp-action="speed-down"]'), null);
+  assert.equal(pill.shadow.querySelector('button[data-cvp-action="captions"]'), null);
+  assert.equal(pill.shadow.querySelector('.cvp-badge'), null);
+  assert.equal(pill.shadow.querySelectorAll('button').length, 1, 'only Pop Out button should exist');
 
-  // Click Pop Out
-  pill.shadow.querySelector('button[data-cvp-action="popout"]').click();
+  // Clicking Pop Out fires onPopout
+  const popoutBtn = pill.shadow.querySelector('button[data-cvp-action="popout"]');
+  popoutBtn.click();
   assert.equal(popoutClicks, 1);
-  assert.equal(pill.shadow.querySelector('button[data-cvp-action="zen"]'), null);
 
-  // Click +0.25 -> 1.5x, then preset 2x, then +0.25 -> 2.25x (shows custom badge)
-  pill.shadow.querySelector('button[data-cvp-action="speed-up"]').click();
-  assert.equal(speedChanges[0], 1.5);
-  assert.equal(pill.shadow.querySelector('button[data-cvp-speed="1.5"]').getAttribute('aria-pressed'), 'true');
+  // Dragging the pill repositions host within bounds and does not trigger Pop Out
+  pill.host._rect = { width: 110, height: 32, left: 520, top: 10, right: 630, bottom: 42 };
+  pill.dragHandle.dispatchEvent({ type: 'pointerdown', pointerId: 3, button: 0, clientX: 525, clientY: 20 });
+  pill.dragHandle.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 325, clientY: 120 });
+  pill.dragHandle.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 325, clientY: 120 });
+  popoutBtn.click();
 
-  pill.shadow.querySelector('button[data-cvp-speed="2"]').click();
-  assert.equal(speedChanges[1], 2);
-
-  pill.shadow.querySelector('button[data-cvp-action="speed-up"]').click();
-  assert.equal(speedChanges[2], 2.25);
-  const badge = pill.shadow.querySelector('.cvp-badge');
-  assert.equal(badge.hidden, false);
-  assert.equal(badge.textContent, '2.25x');
-
-  // Toggle captions
-  const ccBtn = pill.shadow.querySelector('button[data-cvp-action="captions"]');
-  assert.equal(ccBtn.hidden, false);
-  assert.equal(ccBtn.getAttribute('aria-pressed'), 'false');
-  ccBtn.click();
-  assert.equal(ccBtn.getAttribute('aria-pressed'), 'true');
-
-  // Hide captions when tracks are unavailable
-  pill.updateCaptionsUI(false, false);
-  assert.equal(ccBtn.hidden, true);
+  assert.equal(pill.host.style.left, '320px');
+  assert.equal(pill.host.style.top, '110px');
+  assert.ok(savedPos && savedPos.x === 320 && savedPos.y === 110);
+  assert.equal(popoutClicks, 1, 'dragging must suppress accidental Pop Out click');
 
   // Clean destroy removes host from container
   pill.destroy();
   assert.equal(playerBox.contains(pill.host), false);
+});
+
+test('createFloatingPill applies saved initialPosition on mount', () => {
+  const { win, doc } = createMockWindow();
+  const playerBox = doc.createElement('div');
+  playerBox._rect = { width: 640, height: 360, left: 0, top: 0, right: 640, bottom: 360 };
+  doc.body.appendChild(playerBox);
+
+  const pill = overlay.createFloatingPill({
+    container: playerBox,
+    doc,
+    win,
+    initialPosition: { relX: 0, relY: 1 }
+  });
+
+  // With default mock host rect (640x360 -> minX=8, minY=8), relX=0, relY=1 clamps cleanly inside bounds
+  assert.equal(pill.host.style.left, '8px');
+  assert.equal(pill.host.style.right, 'auto');
+
+  pill.destroy();
 });

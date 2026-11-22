@@ -7,46 +7,10 @@
   <link rel="stylesheet" href="popout.css">
 </head>
 <body>
-  <div id="cvp-hover-zone" class="cvp-hover-zone" aria-hidden="true"></div>
-
-  <header id="cvp-topbar" class="cvp-topbar" data-visible="true">
-    <div id="cvp-toolbar" class="cvp-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Lecture pop-out controls">
-      <div class="cvp-group cvp-group--playlist" role="group" aria-label="Playlist navigation">
-        <button id="cvp-prev-btn" class="cvp-btn" type="button" aria-label="Previous lecture video" title="Previous video (Alt+Left)">
-          ⏮ Back
-        </button>
-        <select id="cvp-playlist-select" class="cvp-select" aria-label="Select lecture video"></select>
-        <button id="cvp-next-btn" class="cvp-btn" type="button" aria-label="Next lecture video" title="Next video (Alt+Right)">
-          Next ⏭
-        </button>
-      </div>
-
-      <span class="cvp-sep" role="separator" aria-orientation="vertical"></span>
-
-      <div class="cvp-group cvp-group--speed" role="group" aria-label="Playback speed">
-        <button id="cvp-speed-down" class="cvp-btn" type="button" aria-label="Decrease playback speed by 0.25x" title="Decrease speed (-0.25x)">
-          −0.25
-        </button>
-        <button class="cvp-btn cvp-speed-preset" type="button" data-speed="1" aria-pressed="false" aria-label="Set speed to 1x" title="1x speed">1x</button>
-        <button class="cvp-btn cvp-speed-preset" type="button" data-speed="1.25" aria-pressed="false" aria-label="Set speed to 1.25x" title="1.25x speed">1.25x</button>
-        <button class="cvp-btn cvp-speed-preset" type="button" data-speed="1.5" aria-pressed="false" aria-label="Set speed to 1.5x" title="1.5x speed">1.5x</button>
-        <button class="cvp-btn cvp-speed-preset" type="button" data-speed="1.75" aria-pressed="false" aria-label="Set speed to 1.75x" title="1.75x speed">1.75x</button>
-        <button class="cvp-btn cvp-speed-preset" type="button" data-speed="2" aria-pressed="false" aria-label="Set speed to 2x" title="2x speed">2x</button>
-        <span id="cvp-speed-badge" class="cvp-badge" hidden aria-label="Current playback speed"></span>
-        <button id="cvp-speed-up" class="cvp-btn" type="button" aria-label="Increase playback speed by 0.25x" title="Increase speed (+0.25x)">
-          +0.25
-        </button>
-      </div>
-
-      <span class="cvp-sep" role="separator" aria-orientation="vertical"></span>
-
-      <div class="cvp-group cvp-group--actions" role="group" aria-label="Player utilities">
-        <button id="cvp-cc-btn" class="cvp-btn" type="button" aria-pressed="false" aria-label="Toggle closed captions" title="Toggle closed captions">
-          CC
-        </button>
-      </div>
-    </div>
-  </header>
+  <aside id="cvp-floating-bar" class="cvp-floating-bar" data-idle="false" hidden>
+    <span class="cvp-drag-handle" aria-hidden="true" title="Drag to move" data-cvp-drag-handle="true">⠿</span>
+    <select id="cvp-playlist-select" class="cvp-select" aria-label="Select lecture video"></select>
+  </aside>
 
   <main id="cvp-stage" class="cvp-stage">
     <iframe
@@ -74,7 +38,7 @@
 
   <script src="../lib/constants.js"></script>
   <script src="../lib/url.js"></script>
-  <script src="../lib/speed.js"></script>
+  <script src="../lib/drag.js"></script>
   <script src="../lib/playlist.js"></script>
   <script src="../lib/session.js"></script>
   <script src="../lib/messaging.js"></script>

@@ -2,9 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const constants = require('../src/lib/constants.js');
 const urlLib = require('../src/lib/url.js');
-const speedLib = require('../src/lib/speed.js');
+const dragLib = require('../src/lib/drag.js');
 const playlistLib = require('../src/lib/playlist.js');
 const sessionLib = require('../src/lib/session.js');
 const messagingLib = require('../src/lib/messaging.js');
@@ -15,7 +17,7 @@ const { createMockChrome } = require('./helpers/mock-chrome.js');
 const deps = {
   constants,
   url: urlLib,
-  speed: speedLib,
+  drag: dragLib,
   playlist: playlistLib,
   session: sessionLib,
   messaging: messagingLib
@@ -24,53 +26,21 @@ const deps = {
 function buildPopoutDom(url) {
   const { win, doc } = createMockWindow(url);
 
-  const hoverZone = doc.createElement('div');
-  hoverZone.id = 'cvp-hover-zone';
-  doc.body.appendChild(hoverZone);
+  const floatingBar = doc.createElement('aside');
+  floatingBar.id = 'cvp-floating-bar';
+  floatingBar.hidden = true;
+  floatingBar._rect = { width: 220, height: 34, left: 730, top: 10, right: 950, bottom: 44 };
 
-  const topbar = doc.createElement('header');
-  topbar.id = 'cvp-topbar';
-  const toolbar = doc.createElement('div');
-  toolbar.id = 'cvp-toolbar';
-  toolbar.setAttribute('role', 'toolbar');
+  const handle = doc.createElement('span');
+  handle.className = 'cvp-drag-handle';
+  handle.setAttribute('data-cvp-drag-handle', 'true');
+  floatingBar.appendChild(handle);
 
-  const prevBtn = doc.createElement('button');
-  prevBtn.id = 'cvp-prev-btn';
   const selectEl = doc.createElement('select');
   selectEl.id = 'cvp-playlist-select';
-  const nextBtn = doc.createElement('button');
-  nextBtn.id = 'cvp-next-btn';
+  floatingBar.appendChild(selectEl);
 
-  const speedDown = doc.createElement('button');
-  speedDown.id = 'cvp-speed-down';
-  const speedUp = doc.createElement('button');
-  speedUp.id = 'cvp-speed-up';
-  const speedBadge = doc.createElement('span');
-  speedBadge.id = 'cvp-speed-badge';
-  speedBadge.hidden = true;
-
-  toolbar.appendChild(prevBtn);
-  toolbar.appendChild(selectEl);
-  toolbar.appendChild(nextBtn);
-  toolbar.appendChild(speedDown);
-
-  for (const rate of [1, 1.25, 1.5, 1.75, 2]) {
-    const b = doc.createElement('button');
-    b.className = 'cvp-btn cvp-speed-preset';
-    b.setAttribute('data-speed', String(rate));
-    b.setAttribute('aria-pressed', 'false');
-    toolbar.appendChild(b);
-  }
-
-  toolbar.appendChild(speedBadge);
-  toolbar.appendChild(speedUp);
-
-  const ccBtn = doc.createElement('button');
-  ccBtn.id = 'cvp-cc-btn';
-  toolbar.appendChild(ccBtn);
-
-  topbar.appendChild(toolbar);
-  doc.body.appendChild(topbar);
+  doc.body.appendChild(floatingBar);
 
   const frame = doc.createElement('iframe');
   frame.id = 'cvp-player-frame';
@@ -97,7 +67,26 @@ function buildPopoutDom(url) {
   return { win, doc };
 }
 
-test('popout window loads iframe playlist, navigates Back/Next/Select, and broadcasts live speed & captions', async () => {
+test('popout.html omits speed, Back/Next, and CC controls and loads drag.js', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '../src/popout/popout.html'), 'utf8');
+  for (const forbidden of [
+    'cvp-prev-btn',
+    'cvp-next-btn',
+    'cvp-speed-down',
+    'cvp-speed-up',
+    'cvp-speed-preset',
+    'cvp-speed-badge',
+    'cvp-cc-btn',
+    'cvp-hover-zone',
+    'lib/speed.js'
+  ]) {
+    assert.equal(html.includes(forbidden), false, `popout.html must not contain ${forbidden}`);
+  }
+  assert.ok(html.includes('lib/drag.js'), 'popout.html must load drag.js');
+  assert.ok(html.includes('cvp-floating-bar'), 'popout.html must include draggable floating bar');
+});
+
+test('popout window loads multi-item iframe playlist, switches via select, and allows dragging floating bar', async () => {
   const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=sess-1');
   const chromeApi = createMockChrome();
 
@@ -109,20 +98,12 @@ test('popout window loads iframe playlist, navigates Back/Next/Select, and broad
       { index: 1, title: 'Map Phase Quiz', src: 'https://app.playposit.com/embed/2', type: 'iframe' },
       { index: 2, title: 'Reduce Phase', src: 'https://mediaplus.asu.edu/embed/3', type: 'iframe' }
     ],
-    activeIndex: 0,
-    playbackRate: 1.5,
-    hasCaptions: true,
-    captionsEnabled: false
+    activeIndex: 0
   });
 
-  const sentMessages = [];
   chromeApi.runtime.sendMessage = async (msg) => {
-    sentMessages.push(msg);
     if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
       return { ok: true, session: structuredClone(mockSession) };
-    }
-    if (msg.type === constants.MESSAGE_TYPES.TOGGLE_CAPTIONS) {
-      return { ok: true, hasCaptions: true, captionsEnabled: true };
     }
     return { ok: true };
   };
@@ -131,62 +112,34 @@ test('popout window loads iframe playlist, navigates Back/Next/Select, and broad
   await ctrl.ready;
 
   const frame = doc.getElementById('cvp-player-frame');
+  const floatingBar = doc.getElementById('cvp-floating-bar');
   const selectEl = doc.getElementById('cvp-playlist-select');
-  const prevBtn = doc.getElementById('cvp-prev-btn');
-  const nextBtn = doc.getElementById('cvp-next-btn');
 
   assert.equal(frame.hidden, false);
   assert.equal(frame.src, 'https://mediaplus.asu.edu/embed/1');
+  assert.equal(floatingBar.hidden, false, 'floating bar should show for multi-item playlists');
   assert.equal(selectEl.options.length, 3);
   assert.equal(selectEl.options[0].textContent, '1/3: Intro to MapReduce');
   assert.equal(selectEl.options[1].textContent, '2/3: Map Phase Quiz');
-  assert.equal(prevBtn.getAttribute('aria-disabled'), 'true');
-  assert.equal(nextBtn.getAttribute('aria-disabled'), 'false');
-  assert.equal(doc.querySelector('[data-speed="1.5"]').getAttribute('aria-pressed'), 'true');
-
-  // Navigate Next -> interactive PlayPosit quiz iframe
-  nextBtn.click();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(frame.src, 'https://app.playposit.com/embed/2');
-  assert.equal(selectEl.value, '1');
-  assert.equal(prevBtn.getAttribute('aria-disabled'), 'false');
 
   // Navigate via dropdown directly to video 3
   selectEl.value = '2';
   selectEl.dispatchEvent({ type: 'change' });
   await new Promise((r) => setImmediate(r));
   assert.equal(frame.src, 'https://mediaplus.asu.edu/embed/3');
-  assert.equal(nextBtn.getAttribute('aria-disabled'), 'true');
 
-  // Navigate Back -> video 2
-  prevBtn.click();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(frame.src, 'https://app.playposit.com/embed/2');
-
-  // Speed preset 2x + step up (+0.25 -> 2.25x)
-  doc.querySelector('[data-speed="2"]').click();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(ctrl.getRate(), 2);
-
-  doc.getElementById('cvp-speed-up').click();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(ctrl.getRate(), 2.25);
-  assert.equal(doc.getElementById('cvp-speed-badge').hidden, false);
-  assert.equal(doc.getElementById('cvp-speed-badge').textContent, '2.25x');
-
-  const speedBroadcasts = sentMessages.filter((m) => m.type === constants.MESSAGE_TYPES.BROADCAST_SPEED_TO_TAB);
-  assert.equal(speedBroadcasts.length, 2);
-  assert.equal(speedBroadcasts[1].playbackRate, 2.25);
-
-  // Caption toggle forwards to hosted iframe
-  doc.getElementById('cvp-cc-btn').click();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(doc.getElementById('cvp-cc-btn').getAttribute('aria-pressed'), 'true');
+  // Drag the floating bar out of the way
+  const handle = floatingBar.querySelector('[data-cvp-drag-handle="true"]');
+  handle.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, clientX: 740, clientY: 20 });
+  handle.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 140, clientY: 420 });
+  handle.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 140, clientY: 420 });
+  assert.equal(floatingBar.style.left, '130px');
+  assert.equal(floatingBar.style.top, '410px');
 
   ctrl.destroy();
 });
 
-test('popout window mounts native <video> with caption <track> and handles missing session cleanly', async () => {
+test('popout window hides floating bar for single-video sessions, mounts native <video>, and handles missing session', async () => {
   const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=native-1');
   const chromeApi = createMockChrome();
 
@@ -202,8 +155,7 @@ test('popout window mounts native <video> with caption <track> and handles missi
       }
     ],
     activeIndex: 0,
-    currentTime: 45,
-    playbackRate: 1.75
+    currentTime: 45
   });
 
   const sentMessages = [];
@@ -219,9 +171,10 @@ test('popout window mounts native <video> with caption <track> and handles missi
   await ctrl.ready;
 
   const video = doc.getElementById('cvp-native-video');
+  const floatingBar = doc.getElementById('cvp-floating-bar');
+  assert.equal(floatingBar.hidden, true, 'single-video pop-out should hide floating bar for unobstructed viewport');
   assert.equal(video.hidden, false);
   assert.equal(video.src, 'https://cdn.instructuremedia.com/v1.mp4');
-  assert.equal(video.playbackRate, 1.75);
   assert.equal(video.currentTime, 45);
   assert.equal(video.querySelectorAll('track').length, 1);
 
@@ -274,8 +227,7 @@ test('switching native videos before loadedmetadata cancels stale seek and autop
     ],
     activeIndex: 0,
     currentTime: 45,
-    wasPlaying: true,
-    playbackRate: 1.5
+    wasPlaying: true
   });
 
   const sentMessages = [];
