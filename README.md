@@ -14,7 +14,7 @@ A standalone Manifest V3 Chrome/Brave browser extension that lets you pop out Ca
 
 ## Supported Hosts
 
-- Canvas LMS (`https://*.instructure.com/*`, `https://canvas.asu.edu/*`)
+- Canvas LMS (`https://*.instructure.com/*`, `https://*.canvas-user-content.com/*`, `https://canvas.asu.edu/*`)
 - Embedded lecture players (`https://*.asu.edu/*`, `https://*.kaltura.com/*`, `https://*.instructuremedia.com/*`, `https://*.playposit.com/*`, `https://*.panopto.com/*`, `https://*.vimeo.com/*`, `https://*.youtube.com/*`, `https://*.youtube-nocookie.com/*`)
 
 ## Installation (Chrome / Brave Developer Mode)
