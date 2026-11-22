@@ -50,7 +50,8 @@ test('attachDraggable enforces >= 4px drag threshold so sub-threshold pointer ji
 
   assert.equal(dragStarts, 0, 'sub-threshold movement must not start a drag');
   assert.equal(clicks, 1, 'button click must fire normally when movement is below threshold');
-  assert.equal(toolbar._captureCalls.length, 0, 'pointer capture must not be taken before threshold');
+  assert.equal(toolbar._captureCalls.length, 0, 'ancestor handle must not steal pointer capture from pressed button');
+  assert.equal(btn.hasPointerCapture(1), false, 'pointer capture on pressed button must be released after pointerup');
 
   ctrl.destroy();
 });
@@ -90,7 +91,7 @@ test('attachDraggable drags with pointer capture, clamps within container bounds
   assert.equal(host.style.left, '300px');
   assert.equal(host.style.top, '160px');
   assert.equal(host.style.right, 'auto');
-  assert.equal(toolbar.hasPointerCapture(7), true);
+  assert.equal(btn.hasPointerCapture(7), true);
 
   // Drag far beyond bottom-right edge -> clamped to (640 - 120 - 8 = 512, 360 - 34 - 8 = 318)
   btn.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: 2000, clientY: 2000 });
@@ -105,7 +106,7 @@ test('attachDraggable drags with pointer capture, clamps within container bounds
   btn.dispatchEvent({ type: 'pointerup', pointerId: 7, clientX: -500, clientY: -500 });
   assert.equal(ctrl.isDragging(), false);
   assert.equal(host.getAttribute('data-dragging'), null);
-  assert.equal(toolbar.hasPointerCapture(7), false);
+  assert.equal(btn.hasPointerCapture(7), false);
   assert.deepEqual(endPayload, { x: 8, y: 8, relX: 0, relY: 0 });
 
   // Synthetic click immediately following pointerup must be suppressed
@@ -186,8 +187,10 @@ test('attachDraggable cancels tracking when pointermove arrives with buttons ===
   });
 
   handle.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, buttons: 1, clientX: 520, clientY: 20 });
+  assert.equal(handle.hasPointerCapture(1), true, 'pressed handle captures pointer immediately on pointerdown');
   handle.dispatchEvent({ type: 'pointermove', pointerId: 1, buttons: 0, clientX: 300, clientY: 180 });
   assert.equal(ctrl.isDragging(), false);
+  assert.equal(handle.hasPointerCapture(1), false);
   assert.equal(dragStarts, 0);
   assert.equal(dragMoves, 0);
   assert.equal(host.style.left, undefined);
@@ -197,12 +200,12 @@ test('attachDraggable cancels tracking when pointermove arrives with buttons ===
   assert.equal(ctrl.isDragging(), true);
   assert.equal(dragStarts, 1);
   assert.equal(dragMoves, 1);
-  assert.equal(toolbar.hasPointerCapture(1), true);
+  assert.equal(handle.hasPointerCapture(1), true);
 
   win.dispatchEvent({ type: 'blur' });
   assert.equal(ctrl.isDragging(), false);
   assert.equal(host.getAttribute('data-dragging'), null);
-  assert.equal(toolbar.hasPointerCapture(1), false);
+  assert.equal(handle.hasPointerCapture(1), false);
   assert.equal(dragEnds, 1);
 
   handle.dispatchEvent({ type: 'pointermove', pointerId: 1, buttons: 1, clientX: 200, clientY: 200 });

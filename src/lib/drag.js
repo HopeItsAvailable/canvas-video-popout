@@ -70,6 +70,8 @@
     let tracking = false;
     let dragging = false;
     let activePointerId = null;
+    let captureTarget = null;
+    let iframeShieldEl = null;
     let startClientX = 0;
     let startClientY = 0;
     let startX = 0;
@@ -176,24 +178,52 @@
       }
     }
 
+    function attachIframeShield() {
+      if (iframeShieldEl) return;
+      const doc = (target && target.ownerDocument) || (win && win.document) || null;
+      const parent = doc && (doc.head || doc.documentElement);
+      if (!doc || !parent || typeof doc.createElement !== 'function') return;
+      const styleEl = doc.createElement('style');
+      styleEl.setAttribute('data-cvp-drag-shield', 'true');
+      styleEl.textContent = 'iframe { pointer-events: none !important; }';
+      parent.appendChild(styleEl);
+      iframeShieldEl = styleEl;
+    }
+
+    function removeIframeShield() {
+      if (!iframeShieldEl) return;
+      if (iframeShieldEl.parentNode) {
+        iframeShieldEl.parentNode.removeChild(iframeShieldEl);
+      }
+      iframeShieldEl = null;
+    }
+
+    function releaseCapture(pointerId) {
+      const el = captureTarget;
+      captureTarget = null;
+      if (
+        el &&
+        typeof el.releasePointerCapture === 'function' &&
+        pointerId !== undefined &&
+        pointerId !== null &&
+        (typeof el.hasPointerCapture !== 'function' || el.hasPointerCapture(pointerId))
+      ) {
+        try {
+          el.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore pointer capture release errors.
+        }
+      }
+    }
+
     function finishTracking(pointerId, suppressClick) {
       tracking = false;
       detachTrackers();
+      removeIframeShield();
+      releaseCapture(pointerId !== undefined && pointerId !== null ? pointerId : activePointerId);
 
       if (dragging) {
         dragging = false;
-        if (
-          typeof handle.releasePointerCapture === 'function' &&
-          pointerId !== undefined &&
-          pointerId !== null &&
-          (typeof handle.hasPointerCapture !== 'function' || handle.hasPointerCapture(pointerId))
-        ) {
-          try {
-            handle.releasePointerCapture(pointerId);
-          } catch {
-            // Ignore pointer capture release errors.
-          }
-        }
         target.removeAttribute('data-dragging');
         if (handle !== target) {
           handle.removeAttribute('data-dragging');
@@ -251,6 +281,21 @@
       activePointerId = pid;
       tracking = true;
       dragging = false;
+      attachIframeShield();
+
+      // Capture on the pressed element immediately so fast drags onto an underlying
+      // cross-origin iframe never lose pointermove before crossing the drag threshold,
+      // while preserving normal button click targeting on sub-threshold pointerup.
+      const captureEl =
+        event.target && typeof event.target.setPointerCapture === 'function' ? event.target : handle;
+      if (captureEl && typeof captureEl.setPointerCapture === 'function' && event.pointerId !== undefined) {
+        try {
+          captureEl.setPointerCapture(event.pointerId);
+          captureTarget = captureEl;
+        } catch {
+          // Ignore synthetic or unsupported pointer capture errors.
+        }
+      }
 
       if (trackerTarget && typeof trackerTarget.addEventListener === 'function') {
         trackerTarget.addEventListener('pointermove', onPointerMove);
@@ -281,13 +326,6 @@
           return;
         }
         dragging = true;
-        if (typeof handle.setPointerCapture === 'function' && event.pointerId !== undefined) {
-          try {
-            handle.setPointerCapture(event.pointerId);
-          } catch {
-            // Ignore synthetic or unsupported pointer capture errors.
-          }
-        }
         target.setAttribute('data-dragging', 'true');
         if (handle !== target) {
           handle.setAttribute('data-dragging', 'true');
@@ -344,9 +382,12 @@
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      const pid = activePointerId;
       tracking = false;
       dragging = false;
       activePointerId = null;
+      removeIframeShield();
+      releaseCapture(pid);
       clearSuppressTimer();
       detachTrackers();
       handle.removeEventListener('pointerdown', onPointerDown);
