@@ -290,3 +290,187 @@ test('concurrent GET_FRAME_CONTEXT calls for the same tab receive identical tabN
   assert.equal(childCtx.tabNonce, topCtx.tabNonce, 'child frame must receive the exact same tabNonce');
   assert.equal(nestedCtx.tabNonce, topCtx.tabNonce, 'nested frame must receive the exact same tabNonce');
 });
+
+test('background registers tab-scoped DNR session rule before GET_SESSION returns and removes it on close', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const eventLog = [];
+  const origUpdateSessionRules = chromeApi.declarativeNetRequest.updateSessionRules.bind(
+    chromeApi.declarativeNetRequest
+  );
+  chromeApi.declarativeNetRequest.updateSessionRules = async (opts) => {
+    eventLog.push({ type: 'dnrUpdate', opts: structuredClone(opts) });
+    return origUpdateSessionRules(opts);
+  };
+
+  // Simulate GET_SESSION firing early during windows.create before handleOpenPopout completes
+  let earlySessionRes = null;
+  let rulesActiveWhenGetSessionReturned = null;
+  const origCreate = chromeApi.windows.create.bind(chromeApi.windows);
+  chromeApi.windows.create = async (createData) => {
+    const sessId = new URL(createData.url).searchParams.get('session');
+    const created = await origCreate(createData);
+    const popoutTabId = created.tabs[0].id;
+    earlySessionRes = await bg.dispatchMessage(
+      { type: MESSAGE_TYPES.GET_SESSION, sessionId: sessId },
+      { tab: { id: popoutTabId, windowId: created.id }, frameId: 0 }
+    );
+    eventLog.push({ type: 'getSessionReturned', tabId: popoutTabId });
+    rulesActiveWhenGetSessionReturned = await chromeApi.declarativeNetRequest.getSessionRules();
+    return created;
+  };
+
+  const opened = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [
+        {
+          index: 0,
+          title: 'LTI Lecture',
+          src: 'https://canvas.asu.edu/courses/261700/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2Fv1',
+          type: 'iframe'
+        }
+      ],
+      activeIndex: 0
+    },
+    { tab: { id: 77, windowId: 12 }, frameId: 0 }
+  );
+
+  assert.equal(opened.ok, true);
+  assert.equal(earlySessionRes && earlySessionRes.ok, true);
+
+  // DNR rule must have been registered BEFORE GET_SESSION returned to popout.js
+  const firstDnrIdx = eventLog.findIndex((e) => e.type === 'dnrUpdate');
+  const getSessionReturnIdx = eventLog.findIndex((e) => e.type === 'getSessionReturned');
+  assert.ok(firstDnrIdx !== -1 && getSessionReturnIdx !== -1, 'expected both DNR update and GET_SESSION return');
+  assert.ok(firstDnrIdx < getSessionReturnIdx, 'DNR session rule must be registered before GET_SESSION returns');
+
+  // Verify the exact rule shape: strictly scoped to popoutTabId and sub_frame
+  assert.equal(rulesActiveWhenGetSessionReturned.length, 1);
+  const rule = rulesActiveWhenGetSessionReturned[0];
+  assert.equal(rule.action.type, 'modifyHeaders');
+  assert.deepEqual(rule.action.responseHeaders, [
+    { header: 'x-frame-options', operation: 'remove' },
+    { header: 'content-security-policy', operation: 'remove' }
+  ]);
+  assert.deepEqual(rule.condition.tabIds, [opened.tabId]);
+  assert.deepEqual(rule.condition.resourceTypes, ['sub_frame']);
+  assert.equal('urlFilter' in rule.condition, false);
+
+  // Closing an unrelated non-popout tab must NOT remove the pop-out rule or issue any DNR update
+  const updateCountBeforeUnrelatedClose = chromeApi._calls.dnrUpdateSessionRules.length;
+  await bg.handleTabRemoved(999);
+  assert.equal(chromeApi._calls.dnrUpdateSessionRules.length, updateCountBeforeUnrelatedClose);
+  assert.equal((await chromeApi.declarativeNetRequest.getSessionRules()).length, 1);
+
+  // Closing the pop-out window removes the session rule cleanly
+  await bg.handleWindowRemoved(opened.windowId);
+  const rulesAfterClose = await chromeApi.declarativeNetRequest.getSessionRules();
+  assert.deepEqual(rulesAfterClose, []);
+});
+
+test('background removes pop-out DNR session rule on tabs.onRemoved even if windows.onRemoved did not fire', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const opened = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'Lecture 1', src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2F1', type: 'iframe' }],
+      activeIndex: 0
+    },
+    { tab: { id: 60, windowId: 5 }, frameId: 0 }
+  );
+
+  assert.equal((await chromeApi.declarativeNetRequest.getSessionRules()).length, 1);
+
+  await bg.handleTabRemoved(opened.tabId);
+  assert.deepEqual(await chromeApi.declarativeNetRequest.getSessionRules(), []);
+});
+
+test('background refreshes DNR session rule before tabs.update when reusing an existing pop-out window', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const first = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'L1', src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2F1', type: 'iframe' }]
+    },
+    { tab: { id: 88, windowId: 3 }, frameId: 0 }
+  );
+
+  // Clear rule to verify reuse re-installs it BEFORE tabs.update runs
+  await chromeApi.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: (await chromeApi.declarativeNetRequest.getSessionRules()).map((r) => r.id)
+  });
+
+  let rulesDuringTabsUpdate = null;
+  const origTabsUpdate = chromeApi.tabs.update.bind(chromeApi.tabs);
+  chromeApi.tabs.update = async (tabId, updateProperties) => {
+    rulesDuringTabsUpdate = await chromeApi.declarativeNetRequest.getSessionRules();
+    return origTabsUpdate(tabId, updateProperties);
+  };
+
+  const second = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'L2', src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2F2', type: 'iframe' }]
+    },
+    { tab: { id: 88, windowId: 3 }, frameId: 0 }
+  );
+
+  assert.equal(second.windowId, first.windowId);
+  assert.equal(rulesDuringTabsUpdate.length, 1);
+  assert.deepEqual(rulesDuringTabsUpdate[0].condition.tabIds, [first.tabId]);
+  assert.deepEqual(rulesDuringTabsUpdate[0].condition.resourceTypes, ['sub_frame']);
+});
+
+test('background registers and removes DNR session rule for INT32_MAX tabId', async () => {
+  const INT32_MAX_TAB_ID = 2147483647;
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const origCreate = chromeApi.windows.create.bind(chromeApi.windows);
+  chromeApi.windows.create = async (createData) => {
+    const win = await origCreate(createData);
+    win.tabs[0].id = INT32_MAX_TAB_ID;
+    return win;
+  };
+
+  const opened = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [
+        {
+          index: 0,
+          title: 'Lecture 1',
+          src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2F1',
+          type: 'iframe'
+        }
+      ],
+      activeIndex: 0
+    },
+    { tab: { id: 61, windowId: 6 }, frameId: 0 }
+  );
+
+  assert.equal(opened.ok, true);
+  assert.equal(opened.tabId, INT32_MAX_TAB_ID);
+
+  const rules = await chromeApi.declarativeNetRequest.getSessionRules();
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].id, INT32_MAX_TAB_ID);
+  assert.ok(rules[0].id >= 1 && rules[0].id <= 2147483647);
+  assert.deepEqual(rules[0].condition.tabIds, [INT32_MAX_TAB_ID]);
+
+  const fetched = await bg.dispatchMessage(
+    { type: MESSAGE_TYPES.GET_SESSION, sessionId: opened.sessionId },
+    { tab: { id: INT32_MAX_TAB_ID, windowId: opened.windowId }, frameId: 0 }
+  );
+  assert.equal(fetched.ok, true);
+  assert.equal((await chromeApi.declarativeNetRequest.getSessionRules()).length, 1);
+
+  await bg.handleWindowRemoved(opened.windowId);
+  assert.deepEqual(await chromeApi.declarativeNetRequest.getSessionRules(), []);
+});

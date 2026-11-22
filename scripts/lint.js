@@ -113,7 +113,7 @@ function checkManifest() {
   }
 
   // Required permissions
-  const requiredPerms = ['storage', 'tabs', 'activeTab'];
+  const requiredPerms = ['storage', 'tabs', 'activeTab', 'declarativeNetRequestWithHostAccess'];
   const perms = Array.isArray(manifest.permissions) ? manifest.permissions : [];
   for (const p of requiredPerms) {
     if (!perms.includes(p)) {

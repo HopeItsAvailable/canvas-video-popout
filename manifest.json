@@ -6,10 +6,12 @@
   "permissions": [
     "storage",
     "tabs",
-    "activeTab"
+    "activeTab",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "https://*.instructure.com/*",
+    "https://*.canvas-user-content.com/*",
     "https://canvas.asu.edu/*",
     "https://*.asu.edu/*",
     "https://*.kaltura.com/*",
@@ -40,6 +42,7 @@
     {
       "matches": [
         "https://*.instructure.com/*",
+        "https://*.canvas-user-content.com/*",
         "https://canvas.asu.edu/*",
         "https://*.asu.edu/*",
         "https://*.kaltura.com/*",

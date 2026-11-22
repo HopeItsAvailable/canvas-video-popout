@@ -64,6 +64,8 @@ function createMockChrome() {
   const tabMessages = [];
   const runtimeMessages = [];
   const tabMessageHandlers = new Map();
+  const dnrSessionRules = new Map();
+  const dnrUpdateSessionRules = [];
 
   const api = {
     _calls: {
@@ -71,11 +73,41 @@ function createMockChrome() {
       windowsUpdate: [],
       tabsUpdate: [],
       tabMessages,
-      runtimeMessages
+      runtimeMessages,
+      dnrUpdateSessionRules
     },
     _openWindows: openWindows,
+    _dnrSessionRules: dnrSessionRules,
     _setTabMessageHandler(tabId, fn) {
       tabMessageHandlers.set(tabId, fn);
+    },
+    declarativeNetRequest: {
+      async updateSessionRules({ removeRuleIds = [], addRules = [] } = {}) {
+        const INT32_MAX = 2147483647;
+        for (const id of removeRuleIds) {
+          if (!Number.isInteger(id) || id < 1 || id > INT32_MAX) {
+            throw new Error(`Invalid DNR rule id: ${id}`);
+          }
+        }
+        for (const rule of addRules) {
+          if (!rule || !Number.isInteger(rule.id) || rule.id < 1 || rule.id > INT32_MAX) {
+            throw new Error(`Invalid DNR rule id: ${rule && rule.id}`);
+          }
+        }
+        dnrUpdateSessionRules.push({
+          removeRuleIds: structuredClone(removeRuleIds),
+          addRules: structuredClone(addRules)
+        });
+        for (const id of removeRuleIds) {
+          dnrSessionRules.delete(id);
+        }
+        for (const rule of addRules) {
+          dnrSessionRules.set(rule.id, structuredClone(rule));
+        }
+      },
+      async getSessionRules() {
+        return Array.from(dnrSessionRules.values(), (rule) => structuredClone(rule));
+      }
     },
     storage: {
       local,

@@ -14,13 +14,14 @@ test('manifest.json conforms to Manifest V3 requirements', () => {
   assert.ok(manifest.version);
   assert.ok(manifest.description);
 
-  for (const perm of ['storage', 'tabs', 'activeTab']) {
+  for (const perm of ['storage', 'tabs', 'activeTab', 'declarativeNetRequestWithHostAccess']) {
     assert.ok(manifest.permissions.includes(perm), `missing permission ${perm}`);
   }
   assert.equal(manifest.permissions.includes('scripting'), false, 'unused scripting permission must not be declared');
 
   const requiredHosts = [
     'https://*.instructure.com/*',
+    'https://*.canvas-user-content.com/*',
     'https://canvas.asu.edu/*',
     'https://*.asu.edu/*',
     'https://*.kaltura.com/*',
