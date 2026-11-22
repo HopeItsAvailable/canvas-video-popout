@@ -64,6 +64,8 @@ function createMockChrome() {
   const tabMessages = [];
   const runtimeMessages = [];
   const tabMessageHandlers = new Map();
+  const dnrSessionRules = new Map();
+  const dnrUpdateSessionRules = [];
 
   const api = {
     _calls: {
@@ -71,11 +73,30 @@ function createMockChrome() {
       windowsUpdate: [],
       tabsUpdate: [],
       tabMessages,
-      runtimeMessages
+      runtimeMessages,
+      dnrUpdateSessionRules
     },
     _openWindows: openWindows,
+    _dnrSessionRules: dnrSessionRules,
     _setTabMessageHandler(tabId, fn) {
       tabMessageHandlers.set(tabId, fn);
+    },
+    declarativeNetRequest: {
+      async updateSessionRules({ removeRuleIds = [], addRules = [] } = {}) {
+        dnrUpdateSessionRules.push({
+          removeRuleIds: structuredClone(removeRuleIds),
+          addRules: structuredClone(addRules)
+        });
+        for (const id of removeRuleIds) {
+          dnrSessionRules.delete(id);
+        }
+        for (const rule of addRules) {
+          dnrSessionRules.set(rule.id, structuredClone(rule));
+        }
+      },
+      async getSessionRules() {
+        return Array.from(dnrSessionRules.values(), (rule) => structuredClone(rule));
+      }
     },
     storage: {
       local,
