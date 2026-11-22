@@ -2,8 +2,7 @@ This is a small tool I use to improve my workflow. This lets you pop out Canvas 
 
 Preserves captioning and in-video quiz capabilities. Adds more custom speed modifies. Activate via the pop-out button displayed on a video player. 
 
-
-## Installation / Usage (Chrome / Brave)
+### Installation / Usage
 
 1. Clone or download this repository.
 2. Open `chrome://extensions` or `brave://extensions`.
