@@ -82,10 +82,9 @@
     }
 
     const pendingTabNonces = new Map();
-    const DNR_POPOUT_RULE_BASE = 10000;
 
     function getPopoutDnrRuleId(tabId) {
-      return DNR_POPOUT_RULE_BASE + tabId;
+      return tabId;
     }
 
     function buildPopoutDnrRule(tabId) {

@@ -426,3 +426,51 @@ test('background refreshes DNR session rule before tabs.update when reusing an e
   assert.deepEqual(rulesDuringTabsUpdate[0].condition.tabIds, [first.tabId]);
   assert.deepEqual(rulesDuringTabsUpdate[0].condition.resourceTypes, ['sub_frame']);
 });
+
+test('background registers and removes DNR session rule for INT32_MAX tabId', async () => {
+  const INT32_MAX_TAB_ID = 2147483647;
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const origCreate = chromeApi.windows.create.bind(chromeApi.windows);
+  chromeApi.windows.create = async (createData) => {
+    const win = await origCreate(createData);
+    win.tabs[0].id = INT32_MAX_TAB_ID;
+    return win;
+  };
+
+  const opened = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [
+        {
+          index: 0,
+          title: 'Lecture 1',
+          src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve?url=https%3A%2F%2Fmediaplus.asu.edu%2F1',
+          type: 'iframe'
+        }
+      ],
+      activeIndex: 0
+    },
+    { tab: { id: 61, windowId: 6 }, frameId: 0 }
+  );
+
+  assert.equal(opened.ok, true);
+  assert.equal(opened.tabId, INT32_MAX_TAB_ID);
+
+  const rules = await chromeApi.declarativeNetRequest.getSessionRules();
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].id, INT32_MAX_TAB_ID);
+  assert.ok(rules[0].id >= 1 && rules[0].id <= 2147483647);
+  assert.deepEqual(rules[0].condition.tabIds, [INT32_MAX_TAB_ID]);
+
+  const fetched = await bg.dispatchMessage(
+    { type: MESSAGE_TYPES.GET_SESSION, sessionId: opened.sessionId },
+    { tab: { id: INT32_MAX_TAB_ID, windowId: opened.windowId }, frameId: 0 }
+  );
+  assert.equal(fetched.ok, true);
+  assert.equal((await chromeApi.declarativeNetRequest.getSessionRules()).length, 1);
+
+  await bg.handleWindowRemoved(opened.windowId);
+  assert.deepEqual(await chromeApi.declarativeNetRequest.getSessionRules(), []);
+});

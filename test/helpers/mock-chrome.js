@@ -83,6 +83,17 @@ function createMockChrome() {
     },
     declarativeNetRequest: {
       async updateSessionRules({ removeRuleIds = [], addRules = [] } = {}) {
+        const INT32_MAX = 2147483647;
+        for (const id of removeRuleIds) {
+          if (!Number.isInteger(id) || id < 1 || id > INT32_MAX) {
+            throw new Error(`Invalid DNR rule id: ${id}`);
+          }
+        }
+        for (const rule of addRules) {
+          if (!rule || !Number.isInteger(rule.id) || rule.id < 1 || rule.id > INT32_MAX) {
+            throw new Error(`Invalid DNR rule id: ${rule && rule.id}`);
+          }
+        }
         dnrUpdateSessionRules.push({
           removeRuleIds: structuredClone(removeRuleIds),
           addRules: structuredClone(addRules)
