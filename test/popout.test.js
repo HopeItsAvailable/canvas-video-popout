@@ -490,3 +490,163 @@ test('crop applies to native <video>, ignores modified or editable keydowns, and
   win.dispatchEvent({ type: 'resize' });
   assert.equal(video.style.transform, '');
 });
+
+test('V2 crop shrinks pop-out window tightly to cropped region and restores pre-crop bounds on Reset and playlist switch', async () => {
+  const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=crop-v2');
+  const chromeApi = createMockChrome();
+  chromeApi._currentWindow = { id: 201, width: 976, height: 638, left: 120, top: 80 };
+
+  const mockSession = sessionLib.createSession({
+    sessionId: 'crop-v2',
+    playlist: [
+      { index: 0, title: 'PlayPosit Lecture 1', src: 'https://app.playposit.com/embed/1', type: 'iframe' },
+      { index: 1, title: 'PlayPosit Lecture 2', src: 'https://app.playposit.com/embed/2', type: 'iframe' }
+    ],
+    activeIndex: 0
+  });
+
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
+      return { ok: true, session: structuredClone(mockSession) };
+    }
+    return { ok: true };
+  };
+
+  const ctrl = initPopout(win, doc, chromeApi, deps);
+  await ctrl.ready;
+
+  const cropBtn = doc.getElementById('cvp-crop-btn');
+  const resetBtn = doc.getElementById('cvp-crop-reset-btn');
+  const overlay = doc.getElementById('cvp-crop-overlay');
+
+  // Apply crop of 640x360 at (160, 100) inside 960x600 viewport -> chrome frame is 16x38 -> 656x398 at (280, 180)
+  cropBtn.click();
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 160, clientY: 100 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 800, clientY: 460 });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(chromeApi._calls.windowsUpdate.length, 1);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[0], {
+    windowId: 201,
+    updateInfo: { width: 656, height: 398, left: 280, top: 180 }
+  });
+  assert.equal(chromeApi._currentWindow.width, 656);
+  assert.equal(chromeApi._currentWindow.height, 398);
+
+  // Clicking Reset restores original pre-crop bounds and clears them
+  resetBtn.click();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(chromeApi._calls.windowsUpdate.length, 2);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[1], {
+    windowId: 201,
+    updateInfo: { width: 976, height: 638, left: 120, top: 80 }
+  });
+  assert.equal(chromeApi._currentWindow.width, 976);
+  assert.equal(chromeApi._currentWindow.height, 638);
+
+  // Second Reset / 'r' does not trigger an extra windows.update
+  doc.dispatchEvent({ type: 'keydown', key: 'r' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 2);
+
+  // Apply a small crop (200x150) -> enforces MIN_POPOUT_WIDTH/HEIGHT, then switching playlist items restores pre-crop bounds
+  doc.dispatchEvent({ type: 'keydown', key: 'c' });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 50, clientY: 40 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 250, clientY: 190 });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(chromeApi._calls.windowsUpdate.length, 3);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[2], {
+    windowId: 201,
+    updateInfo: { width: 420, height: 280, left: 170, top: 120 }
+  });
+
+  await ctrl.navigateToIndex(1);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 4);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[3], {
+    windowId: 201,
+    updateInfo: { width: 976, height: 638, left: 120, top: 80 }
+  });
+
+  // Re-cropping while cropped restores full window temporarily; cancelling re-shrinks back
+  cropBtn.click();
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 160, clientY: 100 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 800, clientY: 460 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 5);
+
+  cropBtn.click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 6);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[5].updateInfo, {
+    width: 976,
+    height: 638,
+    left: 120,
+    top: 80
+  });
+
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 7);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[6].updateInfo, {
+    width: 656,
+    height: 398,
+    left: 280,
+    top: 180
+  });
+
+  // Pressing 'R' restores original pre-crop bounds
+  doc.dispatchEvent({ type: 'keydown', key: 'R' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(chromeApi._calls.windowsUpdate.length, 8);
+  assert.deepEqual(chromeApi._calls.windowsUpdate[7].updateInfo, {
+    width: 976,
+    height: 638,
+    left: 120,
+    top: 80
+  });
+
+  ctrl.destroy();
+});
+
+test('V2 crop degrades cleanly when chrome.windows.getCurrent is unavailable', async () => {
+  const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=crop-v2-nowin');
+  const chromeApi = createMockChrome();
+  delete chromeApi.windows.getCurrent;
+
+  const mockSession = sessionLib.createSession({
+    sessionId: 'crop-v2-nowin',
+    playlist: [{ index: 0, title: 'Solo Video', src: 'https://app.playposit.com/embed/1', type: 'iframe' }],
+    activeIndex: 0
+  });
+
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
+      return { ok: true, session: structuredClone(mockSession) };
+    }
+    return { ok: true };
+  };
+
+  const ctrl = initPopout(win, doc, chromeApi, deps);
+  await ctrl.ready;
+
+  const overlay = doc.getElementById('cvp-crop-overlay');
+  const frame = doc.getElementById('cvp-player-frame');
+
+  doc.dispatchEvent({ type: 'keydown', key: 'c' });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 160, clientY: 120 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 800, clientY: 480 });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(frame.style.transform, 'translate(-240px, -150px) scale(1.5)');
+  assert.equal(chromeApi._calls.windowsUpdate.length, 0);
+
+  doc.dispatchEvent({ type: 'keydown', key: 'r' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(frame.style.transform, '');
+  assert.equal(chromeApi._calls.windowsUpdate.length, 0);
+
+  ctrl.destroy();
+});

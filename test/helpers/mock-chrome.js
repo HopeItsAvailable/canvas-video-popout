@@ -200,9 +200,16 @@ function createMockChrome() {
         if (!win) throw new Error('No window with id ' + windowId);
         return win;
       },
+      async getCurrent() {
+        if (api._currentWindow) return api._currentWindow;
+        const wins = Array.from(openWindows.values());
+        return wins.length > 0 ? wins[wins.length - 1] : null;
+      },
       async update(windowId, updateInfo) {
         api._calls.windowsUpdate.push({ windowId, updateInfo });
-        const win = openWindows.get(windowId);
+        const win =
+          openWindows.get(windowId) ||
+          (api._currentWindow && api._currentWindow.id === windowId ? api._currentWindow : null);
         if (win) Object.assign(win, updateInfo);
         return win || { id: windowId };
       },

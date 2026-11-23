@@ -60,6 +60,9 @@
     let cropAnchor = null;
     let cropResizeBound = false;
     let cropPointerMoveBound = false;
+    let preCropWindowBounds = null;
+    let preCropWindowId = null;
+    let windowBoundsOpSeq = 0;
 
     function announce(msg) {
       if (statusEl) {
@@ -233,6 +236,92 @@
       }
     }
 
+    async function getCurrentBrowserWindow() {
+      if (!chromeApi || !chromeApi.windows || typeof chromeApi.windows.getCurrent !== 'function') {
+        return null;
+      }
+      try {
+        return await chromeApi.windows.getCurrent();
+      } catch {
+        return null;
+      }
+    }
+
+    async function updateBrowserWindow(windowId, bounds) {
+      if (!Number.isInteger(windowId) || !bounds) return false;
+      if (!chromeApi || !chromeApi.windows || typeof chromeApi.windows.update !== 'function') {
+        return false;
+      }
+      try {
+        await chromeApi.windows.update(windowId, bounds);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function captureWindowBounds(winInfo) {
+      if (!winInfo || !Number.isFinite(winInfo.width) || !Number.isFinite(winInfo.height)) {
+        return null;
+      }
+      const bounds = {
+        width: Math.round(winInfo.width),
+        height: Math.round(winInfo.height)
+      };
+      if (Number.isFinite(winInfo.left)) {
+        bounds.left = Math.round(winInfo.left);
+      }
+      if (Number.isFinite(winInfo.top)) {
+        bounds.top = Math.round(winInfo.top);
+      }
+      return bounds;
+    }
+
+    async function shrinkWindowToCrop(cropRect, viewport, opSeq) {
+      if (!cropLib || !cropRect) return;
+      const currentWin = await getCurrentBrowserWindow();
+      if (destroyed || opSeq !== windowBoundsOpSeq || !currentWin || !Number.isInteger(currentWin.id)) {
+        return;
+      }
+
+      if (!preCropWindowBounds) {
+        preCropWindowBounds = captureWindowBounds(currentWin);
+        preCropWindowId = currentWin.id;
+      }
+
+      const targetBounds = cropLib.computeShrunkWindowBounds(
+        cropRect,
+        currentWin,
+        viewport,
+        {
+          width: constants.MIN_POPOUT_WIDTH,
+          height: constants.MIN_POPOUT_HEIGHT
+        }
+      );
+      if (!targetBounds) return;
+      if (destroyed || opSeq !== windowBoundsOpSeq) return;
+      await updateBrowserWindow(currentWin.id, targetBounds);
+    }
+
+    async function restorePreCropWindowBounds(opSeq, clearSaved) {
+      const saved = preCropWindowBounds;
+      const savedWinId = preCropWindowId;
+      if (clearSaved) {
+        preCropWindowBounds = null;
+        preCropWindowId = null;
+      }
+      if (!saved) return;
+
+      let winId = Number.isInteger(savedWinId) ? savedWinId : null;
+      if (winId === null) {
+        const currentWin = await getCurrentBrowserWindow();
+        if (!currentWin || !Number.isInteger(currentWin.id)) return;
+        winId = currentWin.id;
+      }
+      if (destroyed || opSeq !== windowBoundsOpSeq) return;
+      await updateBrowserWindow(winId, saved);
+    }
+
     function applyCrop(cropRect) {
       clearMediaCropStyles(playerFrame);
       clearMediaCropStyles(nativeVideo);
@@ -259,6 +348,10 @@
         unbindCropResize();
         clearMediaCropStyles(playerFrame);
         clearMediaCropStyles(nativeVideo);
+        if (preCropWindowBounds) {
+          const opSeq = ++windowBoundsOpSeq;
+          restorePreCropWindowBounds(opSeq, false);
+        }
       }
 
       cropSelecting = true;
@@ -287,7 +380,14 @@
       if (suspendedCrop) {
         const previous = suspendedCrop;
         suspendedCrop = null;
-        applyCrop(previous);
+        if (applyCrop(previous)) {
+          const opSeq = ++windowBoundsOpSeq;
+          shrinkWindowToCrop(
+            previous,
+            { width: previous.baseWidth, height: previous.baseHeight },
+            opSeq
+          );
+        }
         announce('Crop selection cancelled; previous crop restored.');
       } else {
         syncCropControls();
@@ -296,8 +396,9 @@
       wakeFloatingBar(true);
     }
 
-    function resetCrop(silent) {
-      const hadCropState = Boolean(activeCrop || suspendedCrop || cropSelecting);
+    function resetCrop(silent, options) {
+      const shouldRestoreWindow = !options || options.restoreWindow !== false;
+      const hadCropState = Boolean(activeCrop || suspendedCrop || cropSelecting || preCropWindowBounds);
       if (cropSelecting) {
         hideCropOverlay();
       }
@@ -307,6 +408,15 @@
       clearMediaCropStyles(playerFrame);
       clearMediaCropStyles(nativeVideo);
       syncCropControls();
+
+      const opSeq = ++windowBoundsOpSeq;
+      if (shouldRestoreWindow) {
+        restorePreCropWindowBounds(opSeq, true);
+      } else {
+        preCropWindowBounds = null;
+        preCropWindowId = null;
+      }
+
       if (hadCropState) {
         wakeFloatingBar(true);
         if (!silent) {
@@ -356,7 +466,10 @@
 
       hideCropOverlay();
       suspendedCrop = null;
-      applyCrop(rect);
+      if (applyCrop(rect)) {
+        const opSeq = ++windowBoundsOpSeq;
+        shrinkWindowToCrop(rect, vp, opSeq);
+      }
       wakeFloatingBar(true);
       announce('Video cropped. Press R or click Reset to restore full view.');
     }
@@ -713,7 +826,7 @@
     function destroy() {
       destroyed = true;
       clearIdleTimer();
-      resetCrop(true);
+      resetCrop(true, { restoreWindow: false });
       if (draggable) draggable.destroy();
       teardownNativeVideo();
       if (cropBtn) {
