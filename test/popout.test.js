@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const constants = require('../src/lib/constants.js');
 const urlLib = require('../src/lib/url.js');
 const dragLib = require('../src/lib/drag.js');
+const cropLib = require('../src/lib/crop.js');
 const playlistLib = require('../src/lib/playlist.js');
 const sessionLib = require('../src/lib/session.js');
 const messagingLib = require('../src/lib/messaging.js');
@@ -16,6 +17,7 @@ const deps = {
   constants,
   url: urlLib,
   drag: dragLib,
+  crop: cropLib,
   playlist: playlistLib,
   session: sessionLib,
   messaging: messagingLib
@@ -38,6 +40,18 @@ function buildPopoutDom(url) {
   selectEl.id = 'cvp-playlist-select';
   floatingBar.appendChild(selectEl);
 
+  const cropBtn = doc.createElement('button');
+  cropBtn.id = 'cvp-crop-btn';
+  cropBtn.textContent = 'Crop';
+  cropBtn.setAttribute('aria-pressed', 'false');
+  floatingBar.appendChild(cropBtn);
+
+  const cropResetBtn = doc.createElement('button');
+  cropResetBtn.id = 'cvp-crop-reset-btn';
+  cropResetBtn.textContent = 'Reset';
+  cropResetBtn.hidden = true;
+  floatingBar.appendChild(cropResetBtn);
+
   doc.body.appendChild(floatingBar);
 
   const frame = doc.createElement('iframe');
@@ -57,6 +71,18 @@ function buildPopoutDom(url) {
   emptyMsg.id = 'cvp-empty-message';
   empty.appendChild(emptyMsg);
   doc.body.appendChild(empty);
+
+  const cropOverlay = doc.createElement('div');
+  cropOverlay.id = 'cvp-crop-overlay';
+  cropOverlay.hidden = true;
+  const cropHint = doc.createElement('div');
+  cropHint.id = 'cvp-crop-hint';
+  cropOverlay.appendChild(cropHint);
+  const cropBox = doc.createElement('div');
+  cropBox.id = 'cvp-crop-box';
+  cropBox.hidden = true;
+  cropOverlay.appendChild(cropBox);
+  doc.body.appendChild(cropOverlay);
 
   const status = doc.createElement('p');
   status.id = 'cvp-status';
@@ -97,6 +123,7 @@ test('popout window loads multi-item iframe playlist, switches via select, and a
   assert.equal(frame.hidden, false);
   assert.equal(frame.src, 'https://mediaplus.asu.edu/embed/1');
   assert.equal(floatingBar.hidden, false, 'floating bar should show for multi-item playlists');
+  assert.equal(selectEl.hidden, false, 'playlist select should show for multi-item playlists');
   assert.equal(selectEl.options.length, 3);
   assert.equal(selectEl.options[0].textContent, '1/3: Intro to MapReduce');
   assert.equal(selectEl.options[1].textContent, '2/3: Map Phase Quiz');
@@ -115,10 +142,18 @@ test('popout window loads multi-item iframe playlist, switches via select, and a
   assert.equal(floatingBar.style.left, '130px');
   assert.equal(floatingBar.style.top, '410px');
 
+  // Clicking Crop button must not start a drag
+  const cropBtn = doc.getElementById('cvp-crop-btn');
+  cropBtn.dispatchEvent({ type: 'pointerdown', pointerId: 2, button: 0, clientX: 150, clientY: 420 });
+  cropBtn.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 300, clientY: 300 });
+  cropBtn.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 300, clientY: 300 });
+  assert.equal(floatingBar.style.left, '130px');
+  assert.equal(floatingBar.style.top, '410px');
+
   ctrl.destroy();
 });
 
-test('popout window hides floating bar for single-video sessions, mounts native <video>, and handles missing session', async () => {
+test('popout window keeps floating bar visible (hiding playlist select) for single-video sessions, mounts native <video>, and handles missing session', async () => {
   const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=native-1');
   const chromeApi = createMockChrome();
 
@@ -151,7 +186,9 @@ test('popout window hides floating bar for single-video sessions, mounts native 
 
   const video = doc.getElementById('cvp-native-video');
   const floatingBar = doc.getElementById('cvp-floating-bar');
-  assert.equal(floatingBar.hidden, true, 'single-video pop-out should hide floating bar for unobstructed viewport');
+  const selectEl = doc.getElementById('cvp-playlist-select');
+  assert.equal(floatingBar.hidden, false, 'floating bar should stay visible so Crop is accessible on single-video sessions');
+  assert.equal(selectEl.hidden, true, 'playlist select should hide when only one video exists');
   assert.equal(video.hidden, false);
   assert.equal(video.src, 'https://cdn.instructuremedia.com/v1.mp4');
   assert.equal(video.currentTime, 45);
@@ -177,11 +214,12 @@ test('popout window hides floating bar for single-video sessions, mounts native 
 
   ctrl.destroy();
 
-  // Missing session query param shows empty state
+  // Missing session query param shows empty state and hides floating bar
   const emptySetup = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html');
   const emptyCtrl = initPopout(emptySetup.win, emptySetup.doc, chromeApi, deps);
   await emptyCtrl.ready;
   assert.equal(emptySetup.doc.getElementById('cvp-empty-state').hidden, false);
+  assert.equal(emptySetup.doc.getElementById('cvp-floating-bar').hidden, true);
   emptyCtrl.destroy();
 });
 
@@ -242,4 +280,213 @@ test('switching native videos before loadedmetadata cancels stale seek and autop
   assert.equal(playCalls, 0);
 
   ctrl.destroy();
+});
+
+test('two-click crop mode zooms iframe to fill viewport, rescales on resize, supports re-crop/cancel, and resets cleanly', async () => {
+  const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=crop-1');
+  const chromeApi = createMockChrome();
+
+  const mockSession = sessionLib.createSession({
+    sessionId: 'crop-1',
+    playlist: [
+      { index: 0, title: 'PlayPosit Lecture', src: 'https://app.playposit.com/embed/1', type: 'iframe' },
+      { index: 1, title: 'Second Lecture', src: 'https://app.playposit.com/embed/2', type: 'iframe' }
+    ],
+    activeIndex: 0
+  });
+
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
+      return { ok: true, session: structuredClone(mockSession) };
+    }
+    return { ok: true };
+  };
+
+  const ctrl = initPopout(win, doc, chromeApi, deps);
+  await ctrl.ready;
+
+  const frame = doc.getElementById('cvp-player-frame');
+  const cropBtn = doc.getElementById('cvp-crop-btn');
+  const resetBtn = doc.getElementById('cvp-crop-reset-btn');
+  const overlay = doc.getElementById('cvp-crop-overlay');
+  const hint = doc.getElementById('cvp-crop-hint');
+  const box = doc.getElementById('cvp-crop-box');
+  const status = doc.getElementById('cvp-status');
+
+  assert.equal(resetBtn.hidden, true);
+  assert.equal(overlay.hidden, true);
+  assert.equal(ctrl.getCrop(), null);
+
+  // Enter crop mode via button click
+  cropBtn.click();
+  assert.equal(overlay.hidden, false);
+  assert.equal(cropBtn.textContent, 'Cancel');
+  assert.equal(cropBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(hint.textContent, 'Click first corner of the video · Esc to cancel');
+  assert.equal(box.hidden, true);
+
+  // Click 1 sets anchor and reveals selection box on move
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 160, clientY: 120 });
+  assert.equal(overlay.getAttribute('data-has-anchor'), 'true');
+  assert.equal(hint.textContent, 'Move to opposite corner and click to crop · Esc to cancel');
+  assert.equal(box.hidden, false);
+
+  overlay.dispatchEvent({ type: 'pointermove', clientX: 800, clientY: 480 });
+  assert.equal(box.style.left, '160px');
+  assert.equal(box.style.top, '120px');
+  assert.equal(box.style.width, '640px');
+  assert.equal(box.style.height, '360px');
+
+  // Click 2 applies crop (640x360 inside 960x600 -> scale 1.5, offsetX -240, offsetY -150)
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 800, clientY: 480 });
+  assert.equal(overlay.hidden, true);
+  assert.equal(cropBtn.textContent, 'Crop');
+  assert.equal(cropBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(resetBtn.hidden, false);
+  assert.equal(frame.style.position, 'absolute');
+  assert.equal(frame.style.top, '0');
+  assert.equal(frame.style.left, '0');
+  assert.equal(frame.style.width, '960px');
+  assert.equal(frame.style.height, '600px');
+  assert.equal(frame.style.transformOrigin, '0 0');
+  assert.equal(frame.style.transform, 'translate(-240px, -150px) scale(1.5)');
+  assert.equal(frame.style.clipPath, 'inset(120px 160px 120px 160px)');
+
+  // Resizing window recomputes crop transform smoothly while keeping iframe base layout locked
+  win.innerWidth = 1280;
+  win.innerHeight = 720;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(frame.style.width, '960px');
+  assert.equal(frame.style.height, '600px');
+  assert.equal(frame.style.transform, 'translate(-320px, -240px) scale(2)');
+
+  // Clicking Crop while already cropped temporarily uncrops; Esc restores previous crop
+  cropBtn.click();
+  assert.equal(overlay.hidden, false);
+  assert.equal(frame.style.transform, '');
+  assert.equal(frame.style.clipPath, '');
+
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(overlay.hidden, true);
+  assert.equal(frame.style.transform, 'translate(-320px, -240px) scale(2)');
+  assert.equal(frame.style.clipPath, 'inset(120px 160px 120px 160px)');
+  assert.equal(resetBtn.hidden, false);
+
+  // Switching playlist items clears active crop
+  await ctrl.navigateToIndex(1);
+  assert.equal(ctrl.getCrop(), null);
+  assert.equal(resetBtn.hidden, true);
+  assert.equal(frame.style.transform, '');
+  assert.equal(frame.style.clipPath, '');
+
+  // Keyboard shortcut 'c' starts crop; tiny selection (< 32x32) announces error and keeps overlay open
+  win.innerWidth = 960;
+  win.innerHeight = 600;
+  doc.dispatchEvent({ type: 'keydown', key: 'c' });
+  assert.equal(overlay.hidden, false);
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 200, clientY: 200 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 210, clientY: 210 });
+  assert.equal(overlay.hidden, false);
+  assert.match(status.textContent, /too small/i);
+  assert.equal(ctrl.getCrop(), null);
+
+  // Complete a valid crop and reset via 'r' shortcut
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 100, clientY: 100 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 500, clientY: 400 });
+  assert.equal(overlay.hidden, true);
+  assert.notEqual(ctrl.getCrop(), null);
+  assert.equal(resetBtn.hidden, false);
+
+  // Shortcuts inside editable elements (like <select>) are ignored
+  const selectEl = doc.getElementById('cvp-playlist-select');
+  doc.dispatchEvent({ type: 'keydown', key: 'r', target: selectEl });
+  assert.notEqual(ctrl.getCrop(), null, 'shortcut r inside select must be ignored');
+
+  doc.dispatchEvent({ type: 'keydown', key: 'r' });
+  assert.equal(ctrl.getCrop(), null);
+  assert.equal(resetBtn.hidden, true);
+  assert.equal(frame.style.transform, '');
+  assert.equal(frame.style.position, '');
+
+  ctrl.destroy();
+});
+
+test('crop applies to native <video>, ignores modified or editable keydowns, and cleans up on destroy', async () => {
+  const { win, doc } = buildPopoutDom('chrome-extension://mock-extension-id/src/popout/popout.html?session=crop-native');
+  const chromeApi = createMockChrome();
+
+  const nativeSession = sessionLib.createSession({
+    sessionId: 'crop-native',
+    playlist: [
+      { index: 0, title: 'Lecture MP4', src: 'https://cdn.instructuremedia.com/v1.mp4', type: 'video' }
+    ],
+    activeIndex: 0
+  });
+
+  chromeApi.runtime.sendMessage = async (msg) => {
+    if (msg.type === constants.MESSAGE_TYPES.GET_SESSION) {
+      return { ok: true, session: structuredClone(nativeSession) };
+    }
+    return { ok: true };
+  };
+
+  const ctrl = initPopout(win, doc, chromeApi, deps);
+  await ctrl.ready;
+
+  const video = doc.getElementById('cvp-native-video');
+  const overlay = doc.getElementById('cvp-crop-overlay');
+  const resetBtn = doc.getElementById('cvp-crop-reset-btn');
+
+  // Modifier keys and editable inputs must not trigger crop mode
+  doc.dispatchEvent({ type: 'keydown', key: 'c', ctrlKey: true });
+  assert.equal(overlay.hidden, true);
+  const inputEl = doc.createElement('input');
+  doc.dispatchEvent({ type: 'keydown', key: 'c', target: inputEl });
+  assert.equal(overlay.hidden, true);
+  const editableDiv = doc.createElement('div');
+  editableDiv.setAttribute('contenteditable', 'true');
+  doc.dispatchEvent({ type: 'keydown', key: 'c', target: editableDiv });
+  assert.equal(overlay.hidden, true);
+
+  // Uppercase C toggles crop mode on and off
+  doc.dispatchEvent({ type: 'keydown', key: 'C' });
+  assert.equal(overlay.hidden, false);
+  doc.dispatchEvent({ type: 'keydown', key: 'C' });
+  assert.equal(overlay.hidden, true);
+
+  // Crop native <video> and verify maxWidth/maxHeight unlock and transform
+  doc.dispatchEvent({ type: 'keydown', key: 'c' });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 80, clientY: 60 });
+  overlay.dispatchEvent({ type: 'mousemove', clientX: 880, clientY: 540 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 880, clientY: 540 });
+
+  assert.equal(video.style.width, '960px');
+  assert.equal(video.style.height, '600px');
+  assert.equal(video.style.maxWidth, 'none');
+  assert.equal(video.style.maxHeight, 'none');
+  assert.equal(video.style.clipPath, 'inset(60px 80px 60px 80px)');
+  assert.equal(resetBtn.hidden, false);
+
+  // Clicking Reset button restores styles
+  resetBtn.click();
+  assert.equal(ctrl.getCrop(), null);
+  assert.equal(video.style.transform, '');
+  assert.equal(video.style.maxWidth, '');
+  assert.equal(resetBtn.hidden, true);
+
+  // Re-apply crop and verify destroy() cleans up styles and resize listener
+  doc.dispatchEvent({ type: 'keydown', key: 'c' });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 80, clientY: 60 });
+  overlay.dispatchEvent({ type: 'click', button: 0, clientX: 880, clientY: 540 });
+  assert.notEqual(video.style.transform, '');
+
+  ctrl.destroy();
+  assert.equal(video.style.transform, '');
+  assert.equal(video.style.clipPath, '');
+
+  // Post-destroy resize must not reapply styles
+  win.innerWidth = 800;
+  win.innerHeight = 500;
+  win.dispatchEvent({ type: 'resize' });
+  assert.equal(video.style.transform, '');
 });

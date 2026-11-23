@@ -10,6 +10,22 @@
   <aside id="cvp-floating-bar" class="cvp-floating-bar" data-idle="false" hidden>
     <span class="cvp-drag-handle" aria-hidden="true" title="Drag to move" data-cvp-drag-handle="true">⠿</span>
     <select id="cvp-playlist-select" class="cvp-select" aria-label="Select lecture video"></select>
+    <button
+      id="cvp-crop-btn"
+      class="cvp-pill-btn"
+      type="button"
+      title="Crop video region (C)"
+      aria-label="Crop video region"
+      aria-pressed="false"
+    >Crop</button>
+    <button
+      id="cvp-crop-reset-btn"
+      class="cvp-pill-btn cvp-pill-btn-reset"
+      type="button"
+      title="Reset crop (R)"
+      aria-label="Reset crop"
+      hidden
+    >Reset</button>
   </aside>
 
   <main id="cvp-stage" class="cvp-stage">
@@ -34,11 +50,17 @@
     </section>
   </main>
 
+  <div id="cvp-crop-overlay" class="cvp-crop-overlay" role="dialog" aria-label="Select video crop region" hidden>
+    <div id="cvp-crop-hint" class="cvp-crop-hint">Click first corner of the video · Esc to cancel</div>
+    <div id="cvp-crop-box" class="cvp-crop-box" hidden></div>
+  </div>
+
   <p id="cvp-status" class="sr-only" role="status" aria-live="polite"></p>
 
   <script src="../lib/constants.js"></script>
   <script src="../lib/url.js"></script>
   <script src="../lib/drag.js"></script>
+  <script src="../lib/crop.js"></script>
   <script src="../lib/playlist.js"></script>
   <script src="../lib/session.js"></script>
   <script src="../lib/messaging.js"></script>

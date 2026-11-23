@@ -2,19 +2,45 @@
   'use strict';
 
   const AUTO_IDLE_MS = 2800;
+  const HINT_FIRST_CORNER = 'Click first corner of the video · Esc to cancel';
+  const HINT_SECOND_CORNER = 'Move to opposite corner and click to crop · Esc to cancel';
 
   function resolveDeps(injected) {
     if (injected) return injected;
     return root.__CVP__;
   }
 
+  function isEditableTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (target.isContentEditable) return true;
+    if (typeof target.getAttribute === 'function') {
+      const ce = target.getAttribute('contenteditable');
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    }
+    return false;
+  }
+
+  function clampToRange(value, min, max) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
   function initPopout(win, doc, chromeApi, injectedDeps) {
     const deps = resolveDeps(injectedDeps);
     const { constants, drag, playlist, session, messaging } = deps;
+    const cropLib = deps.crop || (root.__CVP__ && root.__CVP__.crop) || null;
     const { MESSAGE_TYPES } = constants;
 
     const floatingBar = doc.getElementById('cvp-floating-bar');
     const selectEl = doc.getElementById('cvp-playlist-select');
+    const cropBtn = doc.getElementById('cvp-crop-btn');
+    const cropResetBtn = doc.getElementById('cvp-crop-reset-btn');
+    const cropOverlay = doc.getElementById('cvp-crop-overlay');
+    const cropHint = doc.getElementById('cvp-crop-hint');
+    const cropBox = doc.getElementById('cvp-crop-box');
     const playerFrame = doc.getElementById('cvp-player-frame');
     const nativeVideo = doc.getElementById('cvp-native-video');
     const emptyState = doc.getElementById('cvp-empty-state');
@@ -27,6 +53,13 @@
     let selectOpen = false;
     let destroyed = false;
     let lastNativeSyncAt = 0;
+
+    let activeCrop = null;
+    let suspendedCrop = null;
+    let cropSelecting = false;
+    let cropAnchor = null;
+    let cropResizeBound = false;
+    let cropPointerMoveBound = false;
 
     function announce(msg) {
       if (statusEl) {
@@ -45,12 +78,334 @@
       if (!floatingBar || floatingBar.hidden || destroyed) return;
       floatingBar.setAttribute('data-idle', 'false');
       clearIdleTimer();
-      if (autoIdle !== false && !selectOpen && (!draggable || !draggable.isDragging())) {
+      if (autoIdle !== false && !selectOpen && !cropSelecting && (!draggable || !draggable.isDragging())) {
         idleTimer = setTimeout(() => {
-          if (!destroyed && !selectOpen && (!draggable || !draggable.isDragging())) {
+          if (!destroyed && !selectOpen && !cropSelecting && (!draggable || !draggable.isDragging())) {
             floatingBar.setAttribute('data-idle', 'true');
           }
         }, AUTO_IDLE_MS);
+      }
+    }
+
+    function getViewport() {
+      return {
+        width:
+          Number.isFinite(win.innerWidth) && win.innerWidth > 0
+            ? win.innerWidth
+            : constants.DEFAULT_POPOUT_WIDTH,
+        height:
+          Number.isFinite(win.innerHeight) && win.innerHeight > 0
+            ? win.innerHeight
+            : constants.DEFAULT_POPOUT_HEIGHT
+      };
+    }
+
+    function getActiveMediaElement() {
+      if (nativeVideo && !nativeVideo.hidden) return nativeVideo;
+      if (playerFrame && !playerFrame.hidden) return playerFrame;
+      return null;
+    }
+
+    function clearMediaCropStyles(el) {
+      if (!el) return;
+      if (el.style) {
+        el.style.position = '';
+        el.style.top = '';
+        el.style.left = '';
+        el.style.width = '';
+        el.style.height = '';
+        el.style.maxWidth = '';
+        el.style.maxHeight = '';
+        el.style.transformOrigin = '';
+        el.style.transform = '';
+        el.style.clipPath = '';
+      }
+      if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('data-cropped');
+      }
+    }
+
+    function applyCropStyles(el, cropRect) {
+      if (!el || !el.style || !cropRect || !cropLib) return false;
+      const computed = cropLib.computeCropTransform(cropRect, getViewport());
+      if (!computed) return false;
+
+      el.style.position = 'absolute';
+      el.style.top = '0';
+      el.style.left = '0';
+      el.style.width = `${computed.baseWidth}px`;
+      el.style.height = `${computed.baseHeight}px`;
+      el.style.maxWidth = 'none';
+      el.style.maxHeight = 'none';
+      el.style.transformOrigin = '0 0';
+      el.style.transform = computed.transform;
+      el.style.clipPath = computed.clipPath;
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('data-cropped', 'true');
+      }
+      return true;
+    }
+
+    function onCropResize() {
+      if (destroyed || !activeCrop) return;
+      const mediaEl = getActiveMediaElement();
+      if (mediaEl) {
+        applyCropStyles(mediaEl, activeCrop);
+      }
+    }
+
+    function bindCropResize() {
+      if (cropResizeBound || !win || typeof win.addEventListener !== 'function') return;
+      win.addEventListener('resize', onCropResize, { passive: true });
+      cropResizeBound = true;
+    }
+
+    function unbindCropResize() {
+      if (!cropResizeBound || !win || typeof win.removeEventListener !== 'function') return;
+      win.removeEventListener('resize', onCropResize);
+      cropResizeBound = false;
+    }
+
+    function syncCropControls() {
+      if (cropBtn) {
+        cropBtn.textContent = cropSelecting ? 'Cancel' : 'Crop';
+        cropBtn.setAttribute('aria-pressed', cropSelecting ? 'true' : 'false');
+        cropBtn.title = cropSelecting ? 'Cancel crop selection (Esc)' : 'Crop video region (C)';
+      }
+      if (cropResetBtn) {
+        cropResetBtn.hidden = !(activeCrop || suspendedCrop);
+      }
+    }
+
+    function updateSelectionBox(clientX, clientY) {
+      if (!cropSelecting || !cropAnchor || !cropBox) return;
+      const vp = getViewport();
+      const x = clampToRange(clientX, 0, vp.width);
+      const y = clampToRange(clientY, 0, vp.height);
+      const left = Math.min(cropAnchor.x, x);
+      const top = Math.min(cropAnchor.y, y);
+      const width = Math.abs(x - cropAnchor.x);
+      const height = Math.abs(y - cropAnchor.y);
+
+      cropBox.style.left = `${left}px`;
+      cropBox.style.top = `${top}px`;
+      cropBox.style.width = `${width}px`;
+      cropBox.style.height = `${height}px`;
+      cropBox.hidden = false;
+    }
+
+    function onCropPointerMove(event) {
+      if (destroyed || !cropSelecting || !cropAnchor) return;
+      updateSelectionBox(event.clientX, event.clientY);
+    }
+
+    function bindCropPointerMove() {
+      if (cropPointerMoveBound || !win || typeof win.addEventListener !== 'function') return;
+      win.addEventListener('pointermove', onCropPointerMove);
+      cropPointerMoveBound = true;
+    }
+
+    function unbindCropPointerMove() {
+      if (!cropPointerMoveBound || !win || typeof win.removeEventListener !== 'function') return;
+      win.removeEventListener('pointermove', onCropPointerMove);
+      cropPointerMoveBound = false;
+    }
+
+    function hideCropOverlay() {
+      cropSelecting = false;
+      cropAnchor = null;
+      unbindCropPointerMove();
+      if (cropOverlay) {
+        cropOverlay.hidden = true;
+        cropOverlay.removeAttribute('data-has-anchor');
+      }
+      if (cropBox) {
+        cropBox.hidden = true;
+        if (cropBox.style) {
+          cropBox.style.left = '';
+          cropBox.style.top = '';
+          cropBox.style.width = '';
+          cropBox.style.height = '';
+        }
+      }
+      if (cropHint) {
+        cropHint.textContent = HINT_FIRST_CORNER;
+      }
+    }
+
+    function applyCrop(cropRect) {
+      clearMediaCropStyles(playerFrame);
+      clearMediaCropStyles(nativeVideo);
+      const mediaEl = getActiveMediaElement();
+      if (!mediaEl || !applyCropStyles(mediaEl, cropRect)) {
+        activeCrop = null;
+        unbindCropResize();
+        syncCropControls();
+        return false;
+      }
+      activeCrop = cropRect;
+      bindCropResize();
+      syncCropControls();
+      return true;
+    }
+
+    function startCropSelection() {
+      if (destroyed || !currentSession || !cropLib || !getActiveMediaElement()) return;
+      if (cropSelecting) return;
+
+      if (activeCrop) {
+        suspendedCrop = activeCrop;
+        activeCrop = null;
+        unbindCropResize();
+        clearMediaCropStyles(playerFrame);
+        clearMediaCropStyles(nativeVideo);
+      }
+
+      cropSelecting = true;
+      cropAnchor = null;
+
+      if (cropHint) {
+        cropHint.textContent = HINT_FIRST_CORNER;
+      }
+      if (cropBox) {
+        cropBox.hidden = true;
+      }
+      if (cropOverlay) {
+        cropOverlay.removeAttribute('data-has-anchor');
+        cropOverlay.hidden = false;
+      }
+
+      bindCropPointerMove();
+      syncCropControls();
+      wakeFloatingBar(false);
+      announce('Crop mode active. Click first corner of the video, or press Escape to cancel.');
+    }
+
+    function cancelCropSelection() {
+      if (!cropSelecting) return;
+      hideCropOverlay();
+      if (suspendedCrop) {
+        const previous = suspendedCrop;
+        suspendedCrop = null;
+        applyCrop(previous);
+        announce('Crop selection cancelled; previous crop restored.');
+      } else {
+        syncCropControls();
+        announce('Crop selection cancelled.');
+      }
+      wakeFloatingBar(true);
+    }
+
+    function resetCrop(silent) {
+      const hadCropState = Boolean(activeCrop || suspendedCrop || cropSelecting);
+      if (cropSelecting) {
+        hideCropOverlay();
+      }
+      suspendedCrop = null;
+      activeCrop = null;
+      unbindCropResize();
+      clearMediaCropStyles(playerFrame);
+      clearMediaCropStyles(nativeVideo);
+      syncCropControls();
+      if (hadCropState) {
+        wakeFloatingBar(true);
+        if (!silent) {
+          announce('Crop reset to full view.');
+        }
+      }
+    }
+
+    function onCropOverlayClick(event) {
+      if (destroyed || !cropSelecting || !cropLib) return;
+      if (event.button !== undefined && event.button !== 0) return;
+
+      const vp = getViewport();
+      const point = {
+        x: clampToRange(event.clientX, 0, vp.width),
+        y: clampToRange(event.clientY, 0, vp.height)
+      };
+
+      if (!cropAnchor) {
+        cropAnchor = point;
+        if (cropOverlay) {
+          cropOverlay.setAttribute('data-has-anchor', 'true');
+        }
+        if (cropHint) {
+          cropHint.textContent = HINT_SECOND_CORNER;
+        }
+        updateSelectionBox(point.x, point.y);
+        announce('First corner set. Move to opposite corner and click to crop.');
+        return;
+      }
+
+      const rect = cropLib.normalizeCropRect(cropAnchor, point, vp);
+      if (!rect) {
+        cropAnchor = null;
+        if (cropOverlay) {
+          cropOverlay.removeAttribute('data-has-anchor');
+        }
+        if (cropBox) {
+          cropBox.hidden = true;
+        }
+        if (cropHint) {
+          cropHint.textContent = HINT_FIRST_CORNER;
+        }
+        announce('Selection too small (minimum 32x32). Click first corner again or press Escape to cancel.');
+        return;
+      }
+
+      hideCropOverlay();
+      suspendedCrop = null;
+      applyCrop(rect);
+      wakeFloatingBar(true);
+      announce('Video cropped. Press R or click Reset to restore full view.');
+    }
+
+    function onCropOverlayMouseMove(event) {
+      if (destroyed || !cropSelecting || !cropAnchor) return;
+      updateSelectionBox(event.clientX, event.clientY);
+    }
+
+    function onCropBtnClick() {
+      if (cropSelecting) {
+        cancelCropSelection();
+      } else {
+        startCropSelection();
+      }
+    }
+
+    function onCropResetBtnClick() {
+      resetCrop(false);
+    }
+
+    function onDocumentKeyDown(event) {
+      if (destroyed || !currentSession) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (isEditableTarget(event.target)) return;
+
+      const key = event.key;
+      if (key === 'Escape') {
+        if (cropSelecting) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          cancelCropSelection();
+        }
+        return;
+      }
+      if (key === 'c' || key === 'C') {
+        if (event.repeat) return;
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (cropSelecting) {
+          cancelCropSelection();
+        } else {
+          startCropSelection();
+        }
+        return;
+      }
+      if (key === 'r' || key === 'R') {
+        if (activeCrop || suspendedCrop) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          resetCrop(false);
+        }
       }
     }
 
@@ -60,13 +415,16 @@
             target: floatingBar,
             handle: floatingBar,
             win,
-            getBounds: () => ({
-              width: Number.isFinite(win.innerWidth) ? win.innerWidth : 960,
-              height: Number.isFinite(win.innerHeight) ? win.innerHeight : 600,
-              left: 0,
-              top: 0
-            }),
-            ignoreSelector: 'select, option',
+            getBounds: () => {
+              const vp = getViewport();
+              return {
+                width: vp.width,
+                height: vp.height,
+                left: 0,
+                top: 0
+              };
+            },
+            ignoreSelector: 'select, option, button',
             onDragStart: () => {
               clearIdleTimer();
               floatingBar.setAttribute('data-idle', 'false');
@@ -83,10 +441,11 @@
       const total = items.length;
 
       if (floatingBar) {
-        floatingBar.hidden = total <= 1;
+        floatingBar.hidden = false;
       }
 
       if (selectEl) {
+        selectEl.hidden = total <= 1;
         selectEl.textContent = '';
         for (const item of items) {
           const opt = doc.createElement('option');
@@ -96,6 +455,8 @@
         }
         selectEl.value = String(currentSession.activeIndex);
       }
+
+      syncCropControls();
 
       const active = session.getActiveItem(currentSession);
       if (active) {
@@ -200,6 +561,7 @@
     }
 
     function showEmptyState(message) {
+      resetCrop(true);
       teardownNativeVideo();
       if (floatingBar) {
         floatingBar.hidden = true;
@@ -221,6 +583,7 @@
       const updated = session.navigateSession(currentSession, nextIndex);
       if (updated === currentSession) return;
 
+      resetCrop(true);
       currentSession = updated;
       await messaging.sendRuntimeMessage(
         {
@@ -254,6 +617,20 @@
           navigateToIndex(idx);
         }
       });
+    }
+
+    if (cropBtn) {
+      cropBtn.addEventListener('click', onCropBtnClick);
+    }
+    if (cropResetBtn) {
+      cropResetBtn.addEventListener('click', onCropResetBtnClick);
+    }
+    if (cropOverlay) {
+      cropOverlay.addEventListener('click', onCropOverlayClick);
+      cropOverlay.addEventListener('mousemove', onCropOverlayMouseMove);
+    }
+    if (doc && typeof doc.addEventListener === 'function') {
+      doc.addEventListener('keydown', onDocumentKeyDown);
     }
 
     const onBarEnter = () => wakeFloatingBar(true);
@@ -336,8 +713,22 @@
     function destroy() {
       destroyed = true;
       clearIdleTimer();
+      resetCrop(true);
       if (draggable) draggable.destroy();
       teardownNativeVideo();
+      if (cropBtn) {
+        cropBtn.removeEventListener('click', onCropBtnClick);
+      }
+      if (cropResetBtn) {
+        cropResetBtn.removeEventListener('click', onCropResetBtnClick);
+      }
+      if (cropOverlay) {
+        cropOverlay.removeEventListener('click', onCropOverlayClick);
+        cropOverlay.removeEventListener('mousemove', onCropOverlayMouseMove);
+      }
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('keydown', onDocumentKeyDown);
+      }
       if (floatingBar) {
         floatingBar.removeEventListener('mouseenter', onBarEnter);
         floatingBar.removeEventListener('focusin', onBarFocusIn);
@@ -354,6 +745,7 @@
     return {
       ready,
       getSession: () => currentSession,
+      getCrop: () => activeCrop,
       navigateToIndex,
       destroy
     };
