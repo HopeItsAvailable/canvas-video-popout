@@ -69,6 +69,7 @@
     }
 
     const pendingTabNonces = new Map();
+    const pendingDnrOps = new Map();
 
     function getPopoutDnrRuleId(tabId) {
       return tabId;
@@ -92,20 +93,45 @@
       };
     }
 
+    async function runTabDnrOp(tabId, op) {
+      const key = String(tabId);
+      const prev = pendingDnrOps.get(key) || null;
+      const current = (async () => {
+        if (prev) {
+          try {
+            await prev;
+          } catch {
+            // Ignore prior failure and run the latest operation.
+          }
+        }
+        return op();
+      })();
+      pendingDnrOps.set(key, current);
+      try {
+        return await current;
+      } finally {
+        if (pendingDnrOps.get(key) === current) {
+          pendingDnrOps.delete(key);
+        }
+      }
+    }
+
     async function ensurePopoutDnrRule(tabId) {
       if (!Number.isInteger(tabId) || tabId <= 0) return false;
       const dnr = chromeApi && chromeApi.declarativeNetRequest;
       if (!dnr || typeof dnr.updateSessionRules !== 'function') return false;
       const rule = buildPopoutDnrRule(tabId);
-      try {
-        await dnr.updateSessionRules({
-          removeRuleIds: [rule.id],
-          addRules: [rule]
-        });
-        return true;
-      } catch {
-        return false;
-      }
+      return runTabDnrOp(tabId, async () => {
+        try {
+          await dnr.updateSessionRules({
+            removeRuleIds: [rule.id],
+            addRules: [rule]
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      });
     }
 
     async function removePopoutDnrRule(tabId) {
@@ -113,14 +139,95 @@
       const dnr = chromeApi && chromeApi.declarativeNetRequest;
       if (!dnr || typeof dnr.updateSessionRules !== 'function') return false;
       const ruleId = getPopoutDnrRuleId(tabId);
+      return runTabDnrOp(tabId, async () => {
+        try {
+          await dnr.updateSessionRules({
+            removeRuleIds: [ruleId]
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    async function getTabById(tabId) {
+      if (!Number.isInteger(tabId) || tabId <= 0) return null;
+      if (!chromeApi || !chromeApi.tabs || typeof chromeApi.tabs.get !== 'function') return null;
       try {
-        await dnr.updateSessionRules({
-          removeRuleIds: [ruleId]
-        });
-        return true;
+        return (await chromeApi.tabs.get(tabId)) || null;
       } catch {
-        return false;
+        return null;
       }
+    }
+
+    async function resolvePopoutTab(sessionId, record, sender) {
+      if (sender && sender.tab && Number.isInteger(sender.tab.id) && sender.tab.id > 0) {
+        return {
+          tabId: sender.tab.id,
+          windowId: Number.isInteger(sender.tab.windowId) ? sender.tab.windowId : null
+        };
+      }
+      if (record && Number.isInteger(record.popoutTabId) && record.popoutTabId > 0) {
+        return {
+          tabId: record.popoutTabId,
+          windowId: Number.isInteger(record.popoutWindowId) ? record.popoutWindowId : null
+        };
+      }
+      if (
+        sessionId &&
+        chromeApi &&
+        chromeApi.runtime &&
+        typeof chromeApi.runtime.getURL === 'function' &&
+        chromeApi.tabs &&
+        typeof chromeApi.tabs.query === 'function'
+      ) {
+        try {
+          const popoutUrl = chromeApi.runtime.getURL(
+            `src/popout/popout.html?session=${encodeURIComponent(sessionId)}`
+          );
+          const matches = await chromeApi.tabs.query({ url: popoutUrl });
+          const match = Array.isArray(matches)
+            ? matches.find((t) => t && Number.isInteger(t.id) && t.id > 0)
+            : null;
+          if (match) {
+            return {
+              tabId: match.id,
+              windowId: Number.isInteger(match.windowId) ? match.windowId : null
+            };
+          }
+        } catch {
+          // Ignore query errors and fall through.
+        }
+      }
+      return { tabId: null, windowId: null };
+    }
+
+    function removeWindowMapEntriesForSession(windowMap, sessionId) {
+      for (const [winKey, mappedSessionId] of Object.entries(windowMap)) {
+        if (mappedSessionId === sessionId) {
+          delete windowMap[winKey];
+        }
+      }
+    }
+
+    async function finalizeClosedPopoutSession(record) {
+      if (!record) return;
+      if (Number.isInteger(record.popoutTabId) && record.popoutTabId > 0) {
+        await removePopoutDnrRule(record.popoutTabId);
+      }
+      if (record.sourceTabId === null) return;
+      const activeItem = session.getActiveItem(record);
+      await messaging.sendTabMessage(
+        record.sourceTabId,
+        {
+          type: MESSAGE_TYPES.RESTORE_FROM_POPOUT,
+          activeSrc: activeItem ? activeItem.src : '',
+          currentTime: record.currentTime || 0
+        },
+        undefined,
+        chromeApi
+      );
     }
 
     async function getOrCreateTabNonce(tabId) {
@@ -267,19 +374,20 @@
 
       const { sessions, windowMap } = await readSessions();
 
-      // Reuse an existing pop-out window for the same source tab if still open.
+      // Reuse an existing pop-out window/tab for the same source tab if still open.
       let existingWinId = null;
       let previousPopoutTabId = null;
       if (sourceTabId !== null) {
-        for (const [winIdStr, sessId] of Object.entries(windowMap)) {
-          const existing = sessions[sessId];
+        for (const [sessId, existing] of Object.entries(sessions)) {
           if (existing && existing.sourceTabId === sourceTabId) {
-            existingWinId = Number(winIdStr);
+            if (Number.isInteger(existing.popoutWindowId)) {
+              existingWinId = existing.popoutWindowId;
+            }
             if (Number.isInteger(existing.popoutTabId) && existing.popoutTabId > 0) {
               previousPopoutTabId = existing.popoutTabId;
             }
             delete sessions[sessId];
-            delete windowMap[winIdStr];
+            removeWindowMapEntriesForSession(windowMap, sessId);
             break;
           }
         }
@@ -289,14 +397,40 @@
       await writeSessions(sessions, windowMap);
 
       let createdWindow = null;
-      if (existingWinId !== null && chromeApi.windows && typeof chromeApi.windows.get === 'function') {
+      let reusedTabId = null;
+      if (previousPopoutTabId !== null) {
+        const liveExistingTab = await getTabById(previousPopoutTabId);
+        if (liveExistingTab && Number.isInteger(liveExistingTab.id)) {
+          try {
+            await ensurePopoutDnrRule(liveExistingTab.id);
+            await chromeApi.tabs.update(liveExistingTab.id, { url: popoutUrl, active: true });
+            if (Number.isInteger(liveExistingTab.windowId) && chromeApi.windows && typeof chromeApi.windows.update === 'function') {
+              await chromeApi.windows.update(liveExistingTab.windowId, { focused: true });
+            }
+            reusedTabId = liveExistingTab.id;
+            createdWindow = {
+              id: Number.isInteger(liveExistingTab.windowId) ? liveExistingTab.windowId : existingWinId,
+              tabs: [liveExistingTab]
+            };
+          } catch {
+            reusedTabId = null;
+            createdWindow = null;
+          }
+        }
+      }
+
+      if (!createdWindow && existingWinId !== null && chromeApi.windows && typeof chromeApi.windows.get === 'function') {
         try {
           const existingWin = await chromeApi.windows.get(existingWinId, { populate: true });
-          const targetTab = existingWin && Array.isArray(existingWin.tabs) && existingWin.tabs[0];
+          const winTabs = existingWin && Array.isArray(existingWin.tabs) ? existingWin.tabs : [];
+          const targetTab =
+            (previousPopoutTabId !== null && winTabs.find((t) => t && t.id === previousPopoutTabId)) ||
+            (previousPopoutTabId === null ? winTabs[0] : null);
           if (targetTab && Number.isInteger(targetTab.id)) {
             await ensurePopoutDnrRule(targetTab.id);
             await chromeApi.tabs.update(targetTab.id, { url: popoutUrl, active: true });
             await chromeApi.windows.update(existingWin.id, { focused: true });
+            reusedTabId = targetTab.id;
             createdWindow = existingWin;
           }
         } catch {
@@ -317,9 +451,11 @@
 
       const popoutWindowId = createdWindow && Number.isInteger(createdWindow.id) ? createdWindow.id : null;
       const popoutTabId =
-        createdWindow && Array.isArray(createdWindow.tabs) && createdWindow.tabs[0] && Number.isInteger(createdWindow.tabs[0].id)
-          ? createdWindow.tabs[0].id
-          : null;
+        reusedTabId !== null
+          ? reusedTabId
+          : createdWindow && Array.isArray(createdWindow.tabs) && createdWindow.tabs[0] && Number.isInteger(createdWindow.tabs[0].id)
+            ? createdWindow.tabs[0].id
+            : null;
 
       if (previousPopoutTabId !== null && previousPopoutTabId !== popoutTabId) {
         await removePopoutDnrRule(previousPopoutTabId);
@@ -330,19 +466,21 @@
 
       const latest = await readSessions();
       const persisted = latest.sessions[newSession.sessionId] || newSession;
-      persisted.popoutWindowId = popoutWindowId;
-      persisted.popoutTabId = popoutTabId;
-      latest.sessions[newSession.sessionId] = persisted;
-      if (popoutWindowId !== null) {
+      if (popoutWindowId !== null && persisted.popoutWindowId === null) {
+        persisted.popoutWindowId = popoutWindowId;
         latest.windowMap[String(popoutWindowId)] = newSession.sessionId;
       }
+      if (popoutTabId !== null) {
+        persisted.popoutTabId = popoutTabId;
+      }
+      latest.sessions[newSession.sessionId] = persisted;
       await writeSessions(latest.sessions, latest.windowMap);
 
       return {
         ok: true,
         sessionId: newSession.sessionId,
-        windowId: popoutWindowId,
-        tabId: popoutTabId
+        windowId: persisted.popoutWindowId,
+        tabId: persisted.popoutTabId
       };
     }
 
@@ -353,43 +491,42 @@
       const record = sessions[sessionId];
       if (!record) return { ok: false, error: 'Session not found' };
 
-      // Ensure popoutTabId/popoutWindowId are recorded if windows.create omitted tabs array.
+      const resolved = await resolvePopoutTab(sessionId, record, sender);
+
+      // Ensure popoutTabId/popoutWindowId are recorded if windows.create omitted tabs array
+      // or if the pop-out tab moved to another window.
       let changed = false;
-      if (sender && sender.tab) {
-        if (record.popoutTabId === null && Number.isInteger(sender.tab.id)) {
-          record.popoutTabId = sender.tab.id;
-          changed = true;
-        }
-        if (record.popoutWindowId === null && Number.isInteger(sender.tab.windowId)) {
-          record.popoutWindowId = sender.tab.windowId;
-          windowMap[String(sender.tab.windowId)] = sessionId;
-          changed = true;
-        }
+      if (resolved.tabId !== null && record.popoutTabId !== resolved.tabId) {
+        record.popoutTabId = resolved.tabId;
+        changed = true;
+      }
+      if (resolved.windowId !== null && record.popoutWindowId !== resolved.windowId) {
+        removeWindowMapEntriesForSession(windowMap, sessionId);
+        record.popoutWindowId = resolved.windowId;
+        windowMap[String(resolved.windowId)] = sessionId;
+        changed = true;
       }
       if (changed) {
         sessions[sessionId] = record;
         await writeSessions(sessions, windowMap);
       }
 
-      const popoutTabId =
-        sender && sender.tab && Number.isInteger(sender.tab.id)
-          ? sender.tab.id
-          : record.popoutTabId;
-      if (Number.isInteger(popoutTabId) && popoutTabId > 0) {
-        await ensurePopoutDnrRule(popoutTabId);
+      if (resolved.tabId !== null) {
+        await ensurePopoutDnrRule(resolved.tabId);
       }
 
       return { ok: true, session: record };
     }
 
-    async function handleUpdateSession(message) {
+    async function handleUpdateSession(message, sender) {
       const sessionId = message && message.sessionId;
       if (!sessionId) return { ok: false };
       const { sessions, windowMap } = await readSessions();
       let record = sessions[sessionId];
       if (!record) return { ok: false };
 
-      if (Number.isInteger(message.activeIndex)) {
+      const isNavigation = Number.isInteger(message.activeIndex);
+      if (isNavigation) {
         record = session.navigateSession(record, message.activeIndex);
       }
       if (message.patch && typeof message.patch === 'object') {
@@ -397,6 +534,14 @@
       }
       sessions[sessionId] = record;
       await writeSessions(sessions, windowMap);
+
+      if (isNavigation) {
+        const resolved = await resolvePopoutTab(sessionId, record, sender);
+        if (resolved.tabId !== null) {
+          await ensurePopoutDnrRule(resolved.tabId);
+        }
+      }
+
       return { ok: true, session: record };
     }
 
@@ -470,34 +615,82 @@
       const { sessions, windowMap } = await readSessions();
       const key = String(windowId);
       const sessionId = windowMap[key];
-      if (!sessionId) return;
+      const closedRecords = [];
+      let dirty = false;
 
-      const record = sessions[sessionId];
-      delete windowMap[key];
-      delete sessions[sessionId];
-      await writeSessions(sessions, windowMap);
-
-      if (record && Number.isInteger(record.popoutTabId) && record.popoutTabId > 0) {
-        await removePopoutDnrRule(record.popoutTabId);
+      const candidateIds = new Set();
+      if (sessionId && sessions[sessionId]) {
+        candidateIds.add(sessionId);
+      }
+      for (const [sessId, item] of Object.entries(sessions)) {
+        if (item && item.popoutWindowId === windowId) {
+          candidateIds.add(sessId);
+        }
+      }
+      if (candidateIds.size === 0) {
+        if (key in windowMap) {
+          delete windowMap[key];
+          await writeSessions(sessions, windowMap);
+        }
+        return;
       }
 
-      if (!record || record.sourceTabId === null) return;
-      const activeItem = session.getActiveItem(record);
+      delete windowMap[key];
+      dirty = true;
 
-      await messaging.sendTabMessage(
-        record.sourceTabId,
-        {
-          type: MESSAGE_TYPES.RESTORE_FROM_POPOUT,
-          activeSrc: activeItem ? activeItem.src : '',
-          currentTime: record.currentTime || 0
-        },
-        undefined,
-        chromeApi
-      );
+      for (const sessId of candidateIds) {
+        const record = sessions[sessId];
+        if (!record) continue;
+
+        if (Number.isInteger(record.popoutTabId) && record.popoutTabId > 0) {
+          const liveTab = await getTabById(record.popoutTabId);
+          if (liveTab && Number.isInteger(liveTab.windowId) && liveTab.windowId !== windowId) {
+            // The pop-out tab moved to another window (e.g. "Show as tab"):
+            // preserve its session and tab-scoped DNR rule under the new window.
+            record.popoutWindowId = liveTab.windowId;
+            sessions[sessId] = record;
+            windowMap[String(liveTab.windowId)] = sessId;
+            await ensurePopoutDnrRule(record.popoutTabId);
+            continue;
+          }
+        }
+
+        delete sessions[sessId];
+        removeWindowMapEntriesForSession(windowMap, sessId);
+        closedRecords.push(record);
+      }
+
+      if (dirty) {
+        await writeSessions(sessions, windowMap);
+      }
+
+      for (const record of closedRecords) {
+        await finalizeClosedPopoutSession(record);
+      }
+    }
+
+    async function handleTabAttached(tabId, attachInfo) {
+      if (!Number.isInteger(tabId) || tabId <= 0) return;
+      const newWindowId = attachInfo && Number.isInteger(attachInfo.newWindowId) ? attachInfo.newWindowId : null;
+      if (newWindowId === null) return;
+
+      const { sessions, windowMap } = await readSessions();
+      for (const [sessId, record] of Object.entries(sessions)) {
+        if (record && record.popoutTabId === tabId) {
+          removeWindowMapEntriesForSession(windowMap, sessId);
+          record.popoutWindowId = newWindowId;
+          sessions[sessId] = record;
+          windowMap[String(newWindowId)] = sessId;
+          await writeSessions(sessions, windowMap);
+          await ensurePopoutDnrRule(tabId);
+          return;
+        }
+      }
     }
 
     async function handleWindowBoundsChanged(win) {
       if (!win || !Number.isInteger(win.id)) return;
+      if (win.type && win.type !== 'popup') return;
       const { windowMap } = await readSessions();
       if (!windowMap[String(win.id)]) return;
       if (Number.isFinite(win.width) && Number.isFinite(win.height)) {
@@ -514,6 +707,23 @@
       await clearTabNonce(tabId);
       if (!Number.isInteger(tabId) || tabId <= 0) return;
 
+      const { sessions, windowMap } = await readSessions();
+      let closedRecord = null;
+      for (const [sessId, record] of Object.entries(sessions)) {
+        if (record && record.popoutTabId === tabId) {
+          closedRecord = record;
+          delete sessions[sessId];
+          removeWindowMapEntriesForSession(windowMap, sessId);
+          break;
+        }
+      }
+
+      if (closedRecord) {
+        await writeSessions(sessions, windowMap);
+        await finalizeClosedPopoutSession(closedRecord);
+        return;
+      }
+
       const dnr = chromeApi && chromeApi.declarativeNetRequest;
       if (dnr && typeof dnr.getSessionRules === 'function') {
         try {
@@ -522,15 +732,9 @@
           if (Array.isArray(rules) && rules.some((r) => r && r.id === ruleId)) {
             await removePopoutDnrRule(tabId);
           }
-          return;
         } catch {
-          // Fall back to session lookup below.
+          // Ignore session rule lookup failures for non-popout tabs.
         }
-      }
-
-      const existing = await findSessionByPopoutTab(tabId);
-      if (existing) {
-        await removePopoutDnrRule(tabId);
       }
     }
 
@@ -555,7 +759,7 @@
         case MESSAGE_TYPES.GET_SESSION:
           return handleGetSession(message, sender);
         case MESSAGE_TYPES.UPDATE_SESSION:
-          return handleUpdateSession(message);
+          return handleUpdateSession(message, sender);
         case MESSAGE_TYPES.GET_FRAME_CONTEXT:
           return handleGetFrameContext(sender);
         case MESSAGE_TYPES.POPOUT_PLAYBACK_UPDATE:
@@ -605,6 +809,12 @@
         });
       }
 
+      if (chromeApi.tabs && chromeApi.tabs.onAttached) {
+        chromeApi.tabs.onAttached.addListener((tabId, attachInfo) => {
+          handleTabAttached(tabId, attachInfo);
+        });
+      }
+
       if (chromeApi.action && chromeApi.action.onClicked) {
         chromeApi.action.onClicked.addListener((tab) => {
           handleActionClicked(tab);
@@ -623,6 +833,7 @@
       handleSubframeVideoReady,
       handleWindowRemoved,
       handleWindowBoundsChanged,
+      handleTabAttached,
       handleTabRemoved,
       handleActionClicked
     };
