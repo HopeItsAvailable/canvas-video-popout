@@ -35,6 +35,10 @@ test('manifest.json conforms to Manifest V3 requirements', () => {
   for (const host of requiredHosts) {
     assert.ok(manifest.host_permissions.includes(host), `missing host_permission ${host}`);
   }
+  assert.ok(
+    manifest.host_permissions.includes('https://*.canvaslms.com/*'),
+    'missing host_permission https://*.canvaslms.com/* for Canvas post_message_forwarding subframe'
+  );
 
   assert.equal(manifest.background.service_worker, 'background.js');
   assert.equal(manifest.content_scripts.length, 1);

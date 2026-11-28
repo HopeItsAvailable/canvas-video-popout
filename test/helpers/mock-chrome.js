@@ -53,6 +53,7 @@ function createMockChrome() {
   const windowRemovedListeners = [];
   const windowBoundsListeners = [];
   const tabRemovedListeners = [];
+  const tabAttachedListeners = [];
   const actionClickListeners = [];
 
   const local = createStorageArea('local', storageListeners);
@@ -165,6 +166,52 @@ function createMockChrome() {
         }
         return { ok: true };
       },
+      async get(tabId) {
+        for (const win of openWindows.values()) {
+          const tab = (win.tabs || []).find((t) => t.id === tabId);
+          if (tab) return structuredClone(tab);
+        }
+        throw new Error('No tab with id: ' + tabId);
+      },
+      async query(queryInfo = {}) {
+        const out = [];
+        for (const win of openWindows.values()) {
+          for (const tab of win.tabs || []) {
+            if (queryInfo.windowId !== undefined && tab.windowId !== queryInfo.windowId) continue;
+            if (queryInfo.url !== undefined && tab.url !== queryInfo.url) continue;
+            out.push(structuredClone(tab));
+          }
+        }
+        return out;
+      },
+      async move(tabId, moveProperties) {
+        let movedTab = null;
+        let oldWin = null;
+        for (const win of openWindows.values()) {
+          const idx = (win.tabs || []).findIndex((t) => t.id === tabId);
+          if (idx !== -1) {
+            movedTab = win.tabs.splice(idx, 1)[0];
+            oldWin = win;
+            break;
+          }
+        }
+        if (!movedTab) throw new Error('No tab with id: ' + tabId);
+        let targetWin = openWindows.get(moveProperties.windowId);
+        if (!targetWin) {
+          targetWin = { id: moveProperties.windowId, type: 'normal', tabs: [] };
+          openWindows.set(moveProperties.windowId, targetWin);
+        }
+        movedTab.windowId = targetWin.id;
+        targetWin.tabs.push(movedTab);
+        for (const fn of tabAttachedListeners) {
+          fn(tabId, { newWindowId: targetWin.id, newPosition: targetWin.tabs.length - 1 });
+        }
+        if (oldWin && oldWin.tabs.length === 0 && oldWin.id !== targetWin.id) {
+          openWindows.delete(oldWin.id);
+          for (const fn of windowRemovedListeners) fn(oldWin.id);
+        }
+        return structuredClone(movedTab);
+      },
       async update(tabId, updateProperties) {
         api._calls.tabsUpdate.push({ tabId, updateProperties });
         for (const win of openWindows.values()) {
@@ -176,6 +223,11 @@ function createMockChrome() {
       onRemoved: {
         addListener(fn) {
           tabRemovedListeners.push(fn);
+        }
+      },
+      onAttached: {
+        addListener(fn) {
+          tabAttachedListeners.push(fn);
         }
       }
     },
