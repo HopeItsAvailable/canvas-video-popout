@@ -682,3 +682,59 @@ test('background serializes per-tab DNR rule updates so a slow remove cannot ove
   assert.equal(finalRules.length, 1, 'subsequent ensure must execute after earlier slow remove');
   assert.deepEqual(finalRules[0].condition.tabIds, [opened.tabId]);
 });
+
+test('background OPEN_POPOUT preserves early-resolved popoutTabId and moved popoutWindowId when windows.create omits tabs', async () => {
+  const chromeApi = createMockChrome();
+  const bg = createBackgroundController(chromeApi);
+
+  const normalWin = await chromeApi.windows.create({ url: 'https://canvas.asu.edu/courses/1', type: 'normal' });
+
+  let resolvedTabId = null;
+  let initialPopupWindowId = null;
+  const origCreate = chromeApi.windows.create.bind(chromeApi.windows);
+  chromeApi.windows.create = async (createData) => {
+    const created = await origCreate(createData);
+    resolvedTabId = created.tabs[0].id;
+    initialPopupWindowId = created.id;
+    const sessId = new URL(createData.url).searchParams.get('session');
+    await bg.dispatchMessage(
+      { type: MESSAGE_TYPES.GET_SESSION, sessionId: sessId },
+      { tab: { id: resolvedTabId, windowId: initialPopupWindowId }, frameId: 0 }
+    );
+    await bg.handleTabAttached(resolvedTabId, { newWindowId: normalWin.id });
+    return { id: initialPopupWindowId };
+  };
+
+  const opened = await bg.dispatchMessage(
+    {
+      type: MESSAGE_TYPES.OPEN_POPOUT,
+      playlist: [{ index: 0, title: 'L1', src: 'https://canvas.asu.edu/courses/1/external_tools/retrieve', type: 'iframe' }]
+    },
+    { tab: { id: normalWin.tabs[0].id, windowId: normalWin.id }, frameId: 0 }
+  );
+
+  assert.equal(opened.ok, true);
+  assert.equal(opened.tabId, resolvedTabId);
+  assert.equal(opened.windowId, normalWin.id);
+
+  const childCtx = await bg.dispatchMessage(
+    { type: MESSAGE_TYPES.GET_FRAME_CONTEXT },
+    { tab: { id: resolvedTabId, windowId: normalWin.id }, frameId: 3 }
+  );
+  assert.equal(childCtx.isPopoutChild, true);
+  assert.equal(childCtx.sessionId, opened.sessionId);
+
+  const stored = await chromeApi.storage.session.get([constants.STORAGE_KEYS.SESSIONS, constants.STORAGE_KEYS.WINDOW_MAP]);
+  assert.equal(stored[constants.STORAGE_KEYS.SESSIONS][opened.sessionId].popoutTabId, resolvedTabId);
+  assert.equal(stored[constants.STORAGE_KEYS.SESSIONS][opened.sessionId].popoutWindowId, normalWin.id);
+  assert.equal(stored[constants.STORAGE_KEYS.WINDOW_MAP][String(normalWin.id)], opened.sessionId);
+  assert.equal(stored[constants.STORAGE_KEYS.WINDOW_MAP][String(initialPopupWindowId)], undefined);
+
+  await bg.handleTabRemoved(resolvedTabId);
+  assert.deepEqual(await chromeApi.declarativeNetRequest.getSessionRules(), []);
+  const afterClose = await bg.dispatchMessage(
+    { type: MESSAGE_TYPES.GET_SESSION, sessionId: opened.sessionId },
+    { tab: { id: resolvedTabId, windowId: normalWin.id }, frameId: 0 }
+  );
+  assert.equal(afterClose.ok, false);
+});

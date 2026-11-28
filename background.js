@@ -466,19 +466,21 @@
 
       const latest = await readSessions();
       const persisted = latest.sessions[newSession.sessionId] || newSession;
-      persisted.popoutWindowId = popoutWindowId;
-      persisted.popoutTabId = popoutTabId;
-      latest.sessions[newSession.sessionId] = persisted;
-      if (popoutWindowId !== null) {
+      if (popoutWindowId !== null && persisted.popoutWindowId === null) {
+        persisted.popoutWindowId = popoutWindowId;
         latest.windowMap[String(popoutWindowId)] = newSession.sessionId;
       }
+      if (popoutTabId !== null) {
+        persisted.popoutTabId = popoutTabId;
+      }
+      latest.sessions[newSession.sessionId] = persisted;
       await writeSessions(latest.sessions, latest.windowMap);
 
       return {
         ok: true,
         sessionId: newSession.sessionId,
-        windowId: popoutWindowId,
-        tabId: popoutTabId
+        windowId: persisted.popoutWindowId,
+        tabId: persisted.popoutTabId
       };
     }
 
